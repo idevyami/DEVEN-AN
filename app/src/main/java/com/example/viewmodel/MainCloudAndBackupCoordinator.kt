@@ -14,6 +14,9 @@ import com.example.cloud.DevenCloudSyncRepository
 import com.example.cloud.GeminiInferenceUiState
 import com.example.cloud.GeminiLiveAiService
 import com.example.cloud.GeminiReasoningMode
+import com.example.core.DevenEventSeverity
+import com.example.core.DevenSystemEventBus
+import com.example.core.DevenSystemEventType
 import com.example.data.DevenPersistenceManager
 import com.example.data.UserAppPreferences
 import com.example.models.AppScreen
@@ -241,6 +244,14 @@ internal class MainCloudAndBackupCoordinator(
 
         val repo = runCatching { DevenCloudSyncRepository(context) }.getOrElse { err ->
             android.util.Log.w("DevenCloudSync", "Failed to initialize Firestore repository", err)
+            DevenSystemEventBus.emit(
+                type = DevenSystemEventType.SYNC_FAILED,
+                severity = DevenEventSeverity.ERROR,
+                source = "DevenCloudSync",
+                projectId = _uiState.value.activeProjectId,
+                messageFa = "راه‌اندازی همگام‌سازی ابری Firestore ناموفق بود.",
+                messageEn = "Failed to initialize Firestore cloud sync."
+            )
             _cloudSyncState.value = _cloudSyncState.value.copy(
                 errorMessage = "Firestore named database ID unavailable.",
                 statusMessageFa = "خطا: پایگاه داده ابری Firestore در دسترس نیست.",
@@ -280,10 +291,29 @@ internal class MainCloudAndBackupCoordinator(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 val root = firestoreError ?: error
+                val errDetail = root.localizedMessage ?: "Firestore listener error"
+                android.util.Log.w("DevenCloudSync", "Firestore listener error: $errDetail", root)
+                DevenSystemEventBus.emit(
+                    type = DevenSystemEventType.SYNC_FAILED,
+                    severity = DevenEventSeverity.ERROR,
+                    source = "DevenCloudSync",
+                    projectId = _uiState.value.activeProjectId,
+                    messageFa = "خطا در دریافت به‌روزرسانی‌های ابری: $errDetail",
+                    messageEn = "Cloud sync listener error: $errDetail"
+                )
                 _cloudSyncState.update { cur ->
                     cur.copy(
                         isSyncing = false,
-                        errorMessage = root.localizedMessage ?: "Firestore listener error"
+                        errorMessage = errDetail
+                    )
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        lastStatusBanner = if (state.isPersian) {
+                            "هشدار همگام‌سازی ابری: $errDetail"
+                        } else {
+                            "Cloud sync warning: $errDetail"
+                        }
                     )
                 }
             }.collect { (combined, extraPair) ->

@@ -21,8 +21,12 @@ data class UnifiedMcpExecutionResult<T>(
 class UnifiedMcpGateway(
     private val transportClient: McpTransportClient = RealMcpHttpJsonRpcClient()
 ) {
-    private companion object {
-        const val TAG = "UnifiedMcpGateway"
+    companion object {
+        private const val TAG = "UnifiedMcpGateway"
+
+        fun isRemoteHttpEndpoint(endpoint: String): Boolean {
+            return RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(endpoint)
+        }
     }
 
     suspend fun discoverTools(

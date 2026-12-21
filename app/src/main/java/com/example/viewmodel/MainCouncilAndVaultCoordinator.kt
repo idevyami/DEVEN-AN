@@ -6,8 +6,11 @@ import com.example.automation.AccessibilityController
 import com.example.automation.TeachModeAppSignature
 import com.example.automation.TeachModeRegistry
 import com.example.automation.WorkflowAccessibilityService
+import com.example.core.DevenSystemEventBus
+import com.example.core.DevenSystemEventType
+import com.example.core.ProjectContextEngine
 import com.example.data.DevenPersistenceManager
-import com.example.mcp.RealMcpHttpJsonRpcClient
+import com.example.mcp.UnifiedMcpGateway
 import com.example.models.AutomationStageState
 import com.example.models.CouncilDeliberationMode
 import com.example.models.CouncilExecutionMethod
@@ -694,8 +697,10 @@ internal class MainCouncilAndVaultCoordinator(
         val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
             ?: state.projects.firstOrNull()
             ?: return
-        val injectedMemories = state.memories.filter { state.selectedContextMemoryIds.contains(it.id) }
-            .ifEmpty { state.memories.take(2) }
+        val scopedMemories = ProjectContextEngine.buildSnapshot(state, projectId = activeProject.id)?.relatedMemories
+            ?: state.memories
+        val injectedMemories = scopedMemories.filter { state.selectedContextMemoryIds.contains(it.id) }
+            .ifEmpty { scopedMemories.take(2) }
         val connectedMcp = state.mcpServers.filter { it.isConnected }
 
         val artifact = DevenPersistenceManager.compileMultiAgentPrompt(
@@ -775,8 +780,8 @@ internal class MainCouncilAndVaultCoordinator(
         val currentSnap = _uiState.value
         val targetServer = currentSnap.mcpServers.firstOrNull { it.id == serverId }
 
-        // Remote HTTP/HTTPS servers route directly to real live JSON-RPC 2.0 over HTTP/SSE!
-        if (targetServer != null && RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(targetServer.endpoint)) {
+        // Remote HTTP/HTTPS servers route directly through UnifiedMcpGateway -> live JSON-RPC 2.0 over HTTP/SSE!
+        if (targetServer != null && UnifiedMcpGateway.isRemoteHttpEndpoint(targetServer.endpoint)) {
             vm.livePipelineCoordinator.callLiveMcpTool(
                 serverId = serverId,
                 toolName = toolName,
@@ -805,6 +810,14 @@ internal class MainCouncilAndVaultCoordinator(
             resultState = "200_OK",
             confidencePercent = 100,
             rawDetail = "Executed MCP tool '$toolName' on $serverId (${measuredLatencyMs}ms)"
+        )
+
+        DevenSystemEventBus.emit(
+            type = DevenSystemEventType.MCP_TOOL_INVOKED,
+            source = "ConduitMcpBridge",
+            projectId = currentSnap.activeProjectId,
+            messageFa = "ابزار محلی MCP «$toolName» روی «${targetServer?.name ?: serverId}» در ${measuredLatencyMs}ms اجرا شد.",
+            messageEn = "Executed local MCP tool '$toolName' on '${targetServer?.name ?: serverId}' in ${measuredLatencyMs}ms."
         )
 
         _uiState.update { state ->

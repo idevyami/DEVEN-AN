@@ -6,8 +6,12 @@ import com.example.automation.AccessibilityController
 import com.example.automation.AccessibilityController.ExtractedResponseOrigin
 import com.example.automation.TeachModeRegistry
 import com.example.cloud.BackgroundThinkingAiResult
+import com.example.core.DevenEventSeverity
+import com.example.core.DevenSystemEventBus
+import com.example.core.DevenSystemEventType
+import com.example.core.ProjectContextEngine
 import com.example.data.DevenPersistenceManager
-import com.example.mcp.RealMcpHttpJsonRpcClient
+import com.example.mcp.UnifiedMcpGateway
 import com.example.models.AutomationStageState
 import com.example.models.BackgroundThinkingJob
 import com.example.models.BackgroundThinkingStage
@@ -109,6 +113,14 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     (policy == WorkflowExecutionPolicyMode.PAUSE_FOR_REVIEW && currentNode.status != WorkflowNodeExecutionStatus.APPROVED && index > startIndex)
 
                 if (needsGateStop) {
+                    DevenSystemEventBus.emit(
+                        type = DevenSystemEventType.APPROVAL_REQUIRED,
+                        severity = DevenEventSeverity.WARNING,
+                        source = "WorkflowGraphEngine",
+                        projectId = _uiState.value.activeProjectId,
+                        messageFa = "گردش‌کار در گره «${currentNode.titleFa}» برای تأیید انسانی متوقف شد.",
+                        messageEn = "Workflow paused at '${currentNode.titleEn}' awaiting human approval."
+                    )
                     _uiState.update { state ->
                         val updatedNodes = state.executableWorkflowNodes.mapIndexed { i, n ->
                             if (i == index) n.copy(status = WorkflowNodeExecutionStatus.AWAITING_HUMAN_APPROVAL) else n
@@ -132,13 +144,15 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 val activeProj = snap.projects.firstOrNull { it.id == snap.activeProjectId }
                     ?: snap.projects.firstOrNull()
                     ?: return@launch
+                val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProj.id)?.relatedMemories
+                    ?: snap.memories
                 val nowStr = vm.timeFormat.format(Date())
                 val nodeStartMs = System.currentTimeMillis()
 
                 val nodeResult: Result<Triple<String, String, String>> = when (currentNode.category) {
                     WorkflowNodeCategory.START_DIRECTIVE -> {
                         val selection = DevenPersistenceManager.computeRelevanceContextSelection(
-                            memories = snap.memories,
+                            memories = scopedMemories,
                             queryFilter = snap.contextSelectionState.queryFilter,
                             tokenBudgetLimit = snap.contextSelectionState.tokenBudgetLimit
                         )
@@ -168,19 +182,31 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     WorkflowNodeCategory.MCP_TOOL_CALL -> {
                         val server = snap.mcpServers.firstOrNull { it.isConnected } ?: snap.mcpServers.firstOrNull()
                         val tool = server?.tools?.firstOrNull()
-                        if (server != null && tool != null && RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(server.endpoint)) {
-                            vm.livePipelineCoordinator.mcpTransportClient.callTool(
+                        if (server != null && tool != null && UnifiedMcpGateway.isRemoteHttpEndpoint(server.endpoint)) {
+                            val gatewayResult = vm.livePipelineCoordinator.unifiedMcpGateway.invokeTool(
                                 endpoint = server.endpoint,
                                 toolName = tool.name,
-                                argumentsJson = tool.samplePayload
-                            ).map { res ->
+                                argumentsJson = tool.samplePayload,
+                                projectId = activeProj.id,
+                                source = "WorkflowGraphEngine"
+                            )
+                            val callRes = gatewayResult.data
+                            if (gatewayResult.isSuccess && callRes != null) {
                                 _uiState.update { st ->
-                                    st.copy(mcpRpcHistory = (listOf("[$nowStr] DAG HTTP MCP ${server.name}/${tool.name}: ${res.outputText.take(220)}") + st.mcpRpcHistory).take(12))
+                                    st.copy(mcpRpcHistory = (listOf("[$nowStr] DAG HTTP MCP ${server.name}/${tool.name}: ${callRes.outputText.take(220)}") + st.mcpRpcHistory).take(12))
                                 }
-                                Triple(
-                                    "[$nowStr] ابزار زنده HTTP MCP `${tool.name}` روی `${server.name}` در ${res.latencyMs}ms اجرا شد.",
-                                    "[$nowStr] Live HTTP MCP tool `${tool.name}` on `${server.name}` completed in ${res.latencyMs}ms.",
-                                    res.outputText
+                                Result.success(
+                                    Triple(
+                                        "[$nowStr] ابزار زنده HTTP MCP `${tool.name}` روی `${server.name}` در ${gatewayResult.latencyMs}ms اجرا شد.",
+                                        "[$nowStr] Live HTTP MCP tool `${tool.name}` on `${server.name}` completed in ${gatewayResult.latencyMs}ms.",
+                                        callRes.outputText
+                                    )
+                                )
+                            } else {
+                                Result.failure(
+                                    IllegalStateException(
+                                        gatewayResult.errorMessage ?: "MCP tool '${tool.name}' failed on '${server.name}'."
+                                    )
                                 )
                             }
                         } else if (server != null && tool != null) {
@@ -190,6 +216,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
                                 toolName = tool.name,
                                 samplePayload = tool.samplePayload,
                                 state = snap
+                            )
+                            DevenSystemEventBus.emit(
+                                type = DevenSystemEventType.MCP_TOOL_INVOKED,
+                                source = "WorkflowGraphEngine",
+                                projectId = activeProj.id,
+                                messageFa = "ابزار محلی MCP «${tool.name}» روی «${server.name}» در ${latMs}ms اجرا شد.",
+                                messageEn = "Executed local MCP tool '${tool.name}' on '${server.name}' in ${latMs}ms."
                             )
                             _uiState.update { st ->
                                 st.copy(mcpRpcHistory = (listOf(rpcJson) + st.mcpRpcHistory).take(12))
@@ -234,7 +267,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                                 directive = "${snap.councilTopic} • ${ai.outputPayload.take(360)}",
                                 target = snap.selectedTargetAgent,
                                 project = activeProj,
-                                injectedMemories = snap.memories.take(4),
+                                injectedMemories = scopedMemories.take(4),
                                 connectedMcpServers = snap.mcpServers,
                                 isPersian = snap.isPersian
                             )
@@ -272,6 +305,14 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: if (snap.isPersian) "اجرای زنده گره «${currentNode.titleFa}» با خطا متوقف شد." else "Live execution of node '${currentNode.titleEn}' failed."
                     vm.livePipelineCoordinator.setWorkflowLiveError(errMsg)
+                    DevenSystemEventBus.emit(
+                        type = DevenSystemEventType.WORKFLOW_FAILED,
+                        severity = DevenEventSeverity.ERROR,
+                        source = "WorkflowGraphEngine",
+                        projectId = activeProj.id,
+                        messageFa = "خطا در اجرای گره «${currentNode.titleFa}»: $errMsg",
+                        messageEn = "Workflow node '${currentNode.titleEn}' failed: $errMsg"
+                    )
                     _uiState.update { state ->
                         val updatedNodes = state.executableWorkflowNodes.mapIndexed { i, n ->
                             if (i == index) {
@@ -650,6 +691,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 } else null
 
                 val phaseOutcome: Result<Pair<String, String>> = if (realA11yCapture != null) {
+                    DevenSystemEventBus.emit(
+                        type = DevenSystemEventType.CAPTURE_VERIFIED,
+                        source = "CouncilAutopilot",
+                        projectId = _uiState.value.activeProjectId,
+                        messageFa = "پاسخ واقعی از «${appProfile.name}» تأیید و دریافت شد.",
+                        messageEn = "Verified real captured response from '${appProfile.name}'."
+                    )
                     Result.success(realA11yCapture.text to "REAL_A11Y • ${realA11yCapture.origin.name}")
                 } else {
                     vm.livePipelineCoordinator.intelligenceGateway.deliberateCouncilStage(
@@ -887,6 +935,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
         } else null
 
         if (realCapture != null) {
+            DevenSystemEventBus.emit(
+                type = DevenSystemEventType.CAPTURE_VERIFIED,
+                source = "CouncilAutopilot",
+                projectId = state.activeProjectId,
+                messageFa = "استخراج دستی پاسخ واقعی از «${step.assignedAppName}» تأیید شد.",
+                messageEn = "Manual verified real capture succeeded for '${step.assignedAppName}'."
+            )
             recordObservabilityEvent(
                 correlationId = corrId,
                 category = ObservabilityEventCategory.COUNCIL_AUTOPILOT,
@@ -1298,9 +1353,11 @@ internal class MainWorkflowAndGovernanceCoordinator(
         val jobId = "bg_think_${System.currentTimeMillis()}"
         val now = vm.timeFormat.format(Date())
         val activeProj = snap.projects.firstOrNull { it.id == snap.activeProjectId } ?: snap.projects.firstOrNull()
-        val lockedMemories = snap.memories
+        val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProj?.id ?: snap.activeProjectId)?.relatedMemories
+            ?: snap.memories
+        val lockedMemories = scopedMemories
             .filter { it.isLockedDecision || snap.selectedContextMemoryIds.contains(it.id) }
-            .ifEmpty { snap.memories.take(4) }
+            .ifEmpty { scopedMemories.take(4) }
             .map { "${it.title}: ${it.summary}" }
 
         val initialJob = BackgroundThinkingJob(

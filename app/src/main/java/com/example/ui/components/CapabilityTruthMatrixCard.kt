@@ -17,9 +17,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -111,7 +111,7 @@ fun CapabilityTruthMatrixCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.FactCheck,
+                    imageVector = Icons.AutoMirrored.Filled.FactCheck,
                     contentDescription = if (isPersian) "ماتریس وضعیت واقعی قابلیت‌ها" else "Capability Truth Matrix",
                     tint = VoidemPrimaryAccent,
                     modifier = Modifier.size(22.dp)

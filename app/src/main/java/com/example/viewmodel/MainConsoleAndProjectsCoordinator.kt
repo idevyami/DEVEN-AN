@@ -3,6 +3,7 @@ package com.example.viewmodel
 import com.example.artemis.ArtemisOriginSource
 import com.example.cloud.ConsoleChatStreamEvent
 import com.example.cloud.GeminiDocumentAndImageHelper
+import com.example.core.ProjectContextEngine
 import com.example.data.DevenPersistenceManager
 import com.example.models.AppScreen
 import com.example.models.ChannelMessage
@@ -879,23 +880,24 @@ ${parsedTags.joinToString("\n") { "  - ${it.removePrefix("#")}" }}
             .takeLast(8)
             .map { it.isUser to it.content }
 
+        val scopedSnapshot = ProjectContextEngine.buildSnapshot(snapBefore, projectId = activeProject?.id ?: snapBefore.activeProjectId)
         val workspaceContext = buildString {
             appendLine("AI Response Style Directive: ${snapBefore.aiResponseStyle.promptDirective}")
             if (activeProject != null) {
-                val pendingTasks = activeProject.tasks.filter { !it.isCompleted }.take(5)
+                val pendingTasks = (scopedSnapshot?.openTasks ?: activeProject.tasks.filter { !it.isCompleted }).take(5)
                 appendLine("Active Project: ${activeProject.name} — ${activeProject.description}")
                 if (pendingTasks.isNotEmpty()) {
                     appendLine("Open Tasks: ${pendingTasks.joinToString("; ") { "${it.title} [${it.priority.name}]" }}")
                 }
             }
-            val topMemories = snapBefore.memories.take(4)
+            val topMemories = (scopedSnapshot?.relatedMemories ?: emptyList()).take(4)
             if (topMemories.isNotEmpty()) {
                 appendLine("Key Workspace Memory:")
                 topMemories.forEach { mem ->
                     appendLine("- ${mem.title}: ${mem.summary.take(160)}")
                 }
             }
-            appendLine("Vault Notes Count: ${snapBefore.obsidianNotes.size}")
+            appendLine("Vault Notes Count: ${scopedSnapshot?.relatedVaultNotes?.size ?: 0}")
         }
 
         val streamingMsgId = "msg_gemini_${System.currentTimeMillis()}_${(100..999).random()}"
