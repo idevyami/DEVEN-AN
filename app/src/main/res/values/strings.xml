@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DEVEN</string>
+    <string name="accessibility_service_description">DEVEN AI OS &amp; Agentic OS Accessibility Runtime. Automates multi-AI interactions, prompt relaying, and cross-application workflows on your behalf.</string>
+    <string name="chat_title">Nexus Command Console</string>
+    <string name="chat_empty_title">Initialize Agentic Command</string>
+    <string name="chat_empty_subtitle">Dispatch natural-language directives across your project, AI Council, and execution workflows</string>
+    <string name="chat_input_placeholder">Issue command, research query, or workflow directive…</string>
+    <string name="chat_send">Dispatch</string>
+    <string name="chat_new_session">New Session</string>
+    <string name="chat_clear_history">Clear Console</string>
+    <string name="chat_copy_to_clipboard">Copy to Clipboard</string>
+    <string name="chat_copied_to_clipboard">Copied to clipboard</string>
+    <string name="phase4_provenance_ready">DEVEN Phase 4 Provenance &amp; Background Reasoning Ready</string>
+    <string name="widget_title_label">DEVEN Command OS</string>
+    <string name="widget_description">1-Tap Omni-Sync, Bilingual Voice Copilot, and Emergency Kill-Switch for DEVEN AI OS</string>
+    <string name="widget_action_sync">Omni-Sync</string>
+    <string name="widget_action_voice">Voice AI</string>
+    <string name="widget_action_kill">Kill-Switch</string>
+    <string name="widget_action_note">+ Note</string>
+    <string name="widget_action_task">+ Task</string>
+    <string name="shortcut_note_short">Quick Note</string>
+    <string name="shortcut_note_long">Capture a Markdown Vault Note</string>
+    <string name="shortcut_task_short">Quick Task</string>
+    <string name="shortcut_task_long">Add a Task to Active Project</string>
+    <string name="shortcut_voice_short">Voice AI</string>
+    <string name="shortcut_voice_long">Start Live Voice Copilot</string>
+    <string name="qs_tile_label">DEVEN Sync</string>
+</resources>
+

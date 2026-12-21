@@ -1,0 +1,383 @@
+package com.example.viewmodel
+
+import com.example.cloud.GeminiSprintPlannerGateway
+import com.example.cloud.GeminiWave17SprintPlannerService
+import com.example.data.DevenPersistenceManager
+import com.example.models.AiSprintPlannerUiState
+import com.example.models.DevenDateFormats
+import com.example.models.GeminiSpecialty
+import com.example.models.LocalStorageStats
+import com.example.models.ObsidianVaultNote
+import com.example.models.ProjectStarterTemplate
+import com.example.models.ProjectTask
+import com.example.models.TaskKanbanStage
+import com.example.models.WorkspaceProject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Wave 17 Coordinator for daily productivity tools:
+ * - Idempotent Today's Daily Vault Note (`YYYY-MM-DD`)
+ * - 1-Tap Project Starter Templates
+ * - Live Gemini 4 AI Sprint Planner onto the active project's Kanban board
+ * - Local Storage Telemetry, Instant Flush & Transient Cache Cleanup
+ */
+internal class MainWave17ProductivityCoordinator(
+    private val vm: MainViewModel
+) {
+    private val _uiState get() = vm._uiState
+
+    private val defaultSprintPlannerService: GeminiSprintPlannerGateway by lazy {
+        GeminiWave17SprintPlannerService()
+    }
+    internal var sprintPlannerOverrideForTest: GeminiSprintPlannerGateway? = null
+
+    private val _aiSprintPlannerState = MutableStateFlow(AiSprintPlannerUiState())
+    val aiSprintPlannerState: StateFlow<AiSprintPlannerUiState> = _aiSprintPlannerState.asStateFlow()
+
+    private var sprintPlanJob: Job? = null
+
+    fun cancelAll() {
+        sprintPlanJob?.cancel()
+    }
+
+    /**
+     * Opens today's ISO Daily Journal note (`obs_daily_YYYY-MM-DD`) if it already exists,
+     * or creates a structured Daily Journal note linked to the active project without duplicating.
+     */
+    fun openOrCreateTodayDailyNote(dateOverrideIso: String? = null): ObsidianVaultNote {
+        val state = _uiState.value
+        val isFa = state.isPersian
+        val isoDate = dateOverrideIso?.trim().takeUnless { it.isNullOrBlank() }
+            ?: DevenDateFormats.todayDayKey()
+        val expectedId = "obs_daily_$isoDate"
+
+        val existing = state.obsidianNotes.firstOrNull { note ->
+            note.id == expectedId ||
+                (note.folder == "00-Daily" && note.title.contains(isoDate)) ||
+                (note.tags.any { it.equals("#daily", ignoreCase = true) } && note.title.contains(isoDate))
+        }
+        if (existing != null) {
+            _uiState.update { current ->
+                current.copy(
+                    activeObsidianNoteId = existing.id,
+                    lastStatusBanner = if (current.isPersian) {
+                        "یادداشت روزانه امروز ($isoDate) باز شد."
+                    } else {
+                        "Opened today's daily journal ($isoDate)."
+                    }
+                )
+            }
+            return existing
+        }
+
+        val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
+            ?: state.projects.firstOrNull()
+        val projectName = activeProject?.name ?: "DEVEN"
+        val topOpenTasks = activeProject?.tasks?.filterNot { it.isCompleted }?.take(3).orEmpty()
+        val timeStamp = DevenDateFormats.nowDateTimeMinute()
+
+        val title = if (isFa) "یادداشت روزانه • $isoDate" else "Daily Note • $isoDate"
+        val taskChecklistBlock = if (topOpenTasks.isNotEmpty()) {
+            topOpenTasks.joinToString("\n") { "- [ ] ${it.title} (${it.priority.name})" }
+        } else {
+            if (isFa) {
+                "- [ ] تعیین ۳ اولویت اصلی امروز برای پروژه **$projectName**\n- [ ] مرور پیام‌های مهم کنسول و خروجی‌های Gemini 4"
+            } else {
+                "- [ ] Define top 3 priorities today for **$projectName**\n- [ ] Review pinned Console takeaways & Gemini 4 outputs"
+            }
+        }
+
+        val body = if (isFa) {
+            """
+# $title
+
+## اولویت‌های اصلی امروز ($projectName)
+$taskChecklistBlock
+
+## یادداشت‌های سریع و ایده‌ها
+- 
+
+## بازتاب پایان روز
+> مهم‌ترین دستاورد امروز و پیوند به [[DEVEN-Core-Architecture]]
+            """.trimIndent()
+        } else {
+            """
+# $title
+
+## Today's Priorities ($projectName)
+$taskChecklistBlock
+
+## Quick Capture & Ideas
+- 
+
+## End-of-Day Reflection
+> Key win today & reference to [[DEVEN-Core-Architecture]]
+            """.trimIndent()
+        }
+
+        val dailyNote = ObsidianVaultNote(
+            id = expectedId,
+            title = title,
+            folder = "00-Daily",
+            tags = listOf("#daily", "#deven/journal"),
+            wikiLinks = listOf("[[DEVEN-Core-Architecture]]", "[[$projectName]]"),
+            yamlFrontmatter = "---\ntype: daily-journal\ndate: $isoDate\nproject: $projectName\ncreated: $timeStamp\n---",
+            markdownBody = body,
+            syncTier = "Tier 1 • Local-First Vault",
+            updatedAt = timeStamp
+        )
+
+        _uiState.update { current ->
+            val updatedNotes = listOf(dailyNote) + current.obsidianNotes
+            vm.persistOnIo { DevenPersistenceManager.writeObsidianVaultFiles(updatedNotes) }
+            current.copy(
+                obsidianNotes = updatedNotes,
+                activeObsidianNoteId = dailyNote.id,
+                lastStatusBanner = if (current.isPersian) {
+                    "یادداشت روزانه امروز ($isoDate) ساخته و آماده ویرایش شد."
+                } else {
+                    "Created today's daily journal ($isoDate)."
+                }
+            )
+        }
+        return dailyNote
+    }
+
+    /**
+     * Creates and activates a new WorkspaceProject pre-populated from a ready-made starter template.
+     */
+    fun createProjectFromTemplate(template: ProjectStarterTemplate): WorkspaceProject {
+        val isFa = _uiState.value.isPersian
+        val ts = System.currentTimeMillis()
+        val projectName = if (isFa) template.nameFa else template.nameEn
+        val projectDesc = if (isFa) template.descriptionFa else template.descriptionEn
+        val createdTasks = template.tasks.mapIndexed { idx, seed ->
+            ProjectTask(
+                id = "task_tpl_${ts}_$idx",
+                title = if (isFa) seed.titleFa else seed.titleEn,
+                category = seed.category,
+                priority = seed.priority,
+                isCompleted = seed.stage == TaskKanbanStage.DONE,
+                assignedSpecialty = GeminiSpecialty.ORCHESTRATOR,
+                kanbanStage = seed.stage
+            )
+        }
+        val newProject = WorkspaceProject(
+            id = "proj_${template.id}_$ts",
+            name = projectName,
+            description = projectDesc,
+            isActive = true,
+            memoryCount = 2,
+            tasks = createdTasks
+        )
+
+        _uiState.update { state ->
+            val updatedProjects = state.projects.map { it.copy(isActive = false) } + newProject
+            DevenPersistenceManager.saveProjects(updatedProjects)
+            val updatedState = state.copy(
+                projects = updatedProjects,
+                activeProjectId = newProject.id,
+                lastStatusBanner = if (state.isPersian) {
+                    "پروژه «$projectName» با ${createdTasks.size} وظیفه آماده از قالب ساخته شد."
+                } else {
+                    "Created project '$projectName' from template with ${createdTasks.size} starter tasks."
+                }
+            )
+            vm.persistCurrentUserPreferences(updatedState)
+            updatedState
+        }
+        return newProject
+    }
+
+    fun updateSprintGoalInput(text: String) {
+        _aiSprintPlannerState.update { it.copy(goalInput = text, errorMessage = null) }
+    }
+
+    fun clearSprintPlanDraft() {
+        sprintPlanJob?.cancel()
+        _aiSprintPlannerState.update {
+            it.copy(
+                isGenerating = false,
+                sprintSummary = "",
+                plannedTasks = emptyList(),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun generateAiSprintPlan(goalOverride: String? = null) {
+        val state = _uiState.value
+        val isFa = state.isPersian
+        val goal = (goalOverride ?: _aiSprintPlannerState.value.goalInput).trim()
+        if (goal.length < 4) {
+            _aiSprintPlannerState.update {
+                it.copy(
+                    errorMessage = if (isFa) {
+                        "هدف اسپرینت را بنویسید (مثلاً: آماده‌سازی نسخه بتا و بهینه‌سازی عملکرد)."
+                    } else {
+                        "Enter a sprint goal (e.g., Prepare beta release and optimize performance)."
+                    }
+                )
+            }
+            return
+        }
+
+        val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
+            ?: state.projects.firstOrNull()
+        val projectName = activeProject?.name ?: "DEVEN"
+        val existingTitles = activeProject?.tasks?.map { it.title }.orEmpty()
+
+        sprintPlanJob?.cancel()
+        _aiSprintPlannerState.update {
+            it.copy(
+                goalInput = goal,
+                isGenerating = true,
+                errorMessage = null
+            )
+        }
+
+        val gateway = sprintPlannerOverrideForTest ?: defaultSprintPlannerService
+        sprintPlanJob = vm.vmScope.launch {
+            try {
+                val result = gateway.generateKanbanSprintPlan(
+                    sprintGoal = goal,
+                    projectName = projectName,
+                    existingTaskTitles = existingTitles,
+                    isPersian = isFa
+                )
+                result.fold(
+                    onSuccess = { plan ->
+                        _aiSprintPlannerState.update {
+                            it.copy(
+                                isGenerating = false,
+                                sprintSummary = plan.sprintSummary,
+                                plannedTasks = plan.tasks,
+                                modelUsed = plan.modelUsed,
+                                latencyMs = plan.latencyMs,
+                                usedFallback = plan.usedFallback,
+                                errorMessage = null
+                            )
+                        }
+                        _uiState.update { cur ->
+                            cur.copy(
+                                lastStatusBanner = if (cur.isPersian) {
+                                    "برنامه اسپرینت با ${plan.tasks.size} وظیفه توسط ${plan.modelUsed} آماده شد."
+                                } else {
+                                    "AI Sprint Plan ready (${plan.tasks.size} tasks via ${plan.modelUsed})."
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: if (isFa) "تولید برنامه اسپرینت با Gemini 4 ناموفق بود." else "Gemini 4 sprint planning failed."
+                        _aiSprintPlannerState.update {
+                            it.copy(
+                                isGenerating = false,
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _aiSprintPlannerState.update {
+                    it.copy(
+                        isGenerating = false,
+                        errorMessage = e.localizedMessage ?: if (isFa) "خطای غیرمنتظره در برنامه‌ریز اسپرینت." else "Unexpected sprint planner error."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies all planned Kanban sprint tasks into the active project preserving priority and column stage.
+     */
+    fun applyPlannedSprintTasksToActiveProject(): Int {
+        val planned = _aiSprintPlannerState.value.plannedTasks
+        if (planned.isEmpty()) return 0
+
+        val ts = System.currentTimeMillis()
+        var addedCount = 0
+        _uiState.update { state ->
+            val updatedProjects = state.projects.map { proj ->
+                if (proj.id == state.activeProjectId) {
+                    val existingLower = proj.tasks.map { it.title.trim().lowercase() }.toSet()
+                    val newTasks = planned.mapIndexedNotNull { idx, item ->
+                        if (item.title.trim().lowercase() in existingLower) {
+                            null
+                        } else {
+                            ProjectTask(
+                                id = "task_sprint_${ts}_$idx",
+                                title = item.title.trim(),
+                                category = item.category.ifBlank { "SPRINT" },
+                                priority = item.priority,
+                                isCompleted = item.kanbanStage == TaskKanbanStage.DONE,
+                                assignedSpecialty = GeminiSpecialty.ORCHESTRATOR,
+                                kanbanStage = item.kanbanStage
+                            )
+                        }
+                    }
+                    addedCount = newTasks.size
+                    proj.copy(tasks = newTasks + proj.tasks)
+                } else {
+                    proj
+                }
+            }
+            DevenPersistenceManager.saveProjects(updatedProjects)
+            state.copy(
+                projects = updatedProjects,
+                lastStatusBanner = if (state.isPersian) {
+                    "$addedCount وظیفه اسپرینت هوشمند به بورد کانبان پروژه فعال اضافه شد."
+                } else {
+                    "Applied $addedCount AI sprint tasks to the active project's Kanban board."
+                }
+            )
+        }
+        _aiSprintPlannerState.update {
+            it.copy(plannedTasks = emptyList(), sprintSummary = "")
+        }
+        return addedCount
+    }
+
+    fun getLocalStorageStats(): LocalStorageStats =
+        DevenPersistenceManager.estimateLocalStorageStats(
+            state = _uiState.value,
+            recordedSkillsCount = vm.recordedSkills.value.size
+        )
+
+    fun flushPendingPersistenceNow() {
+        DevenPersistenceManager.flushPendingWritesNow()
+        _uiState.update { state ->
+            state.copy(
+                lastStatusBanner = if (state.isPersian) {
+                    "تمام تغییرات معلق با موفقیت روی حافظه ذخیره شدند."
+                } else {
+                    "All pending workspace changes flushed to storage."
+                }
+            )
+        }
+    }
+
+    fun clearTransientCacheAndNotify(): Int {
+        val cleared = DevenPersistenceManager.clearTransientAppCache() + com.example.models.PrDiffParser.clearCache()
+        _uiState.update { state ->
+            state.copy(
+                lastStatusBanner = if (state.isPersian) {
+                    "کش موقت پاک‌سازی شد ($cleared مورد) و داده‌های اصلی شما ایمن باقی ماندند."
+                } else {
+                    "Cleared transient cache ($cleared entries); all saved user data preserved."
+                }
+            )
+        }
+        return cleared
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "DEVEN",
+  "description": "EVN is a personal AI Operating System and Agentic Operating System for managing projects, AI teams, workflows, memory, knowledge, and automation in one unified environment.\n\nIt combines project-aware AI assistance, multi-agent research and deliberation, prompt engineering, task coordination, and workflow execution.\n\nUsers can assemble AI specialists, compare their findings, generate implementation-ready prompts, and prepare complex work for external coding agents.\n\nEVN connects supported AI providers, external agents, MCP tools, and productivity integrations through controlled, observable workflows.\n\nIts architecture prioritizes real execution, persistent project context, secure integrations, and traceable results.\n\nThe goal is to unify AI intelligence, project management, agent coordination, and automation into one practical, extensible system.\n",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

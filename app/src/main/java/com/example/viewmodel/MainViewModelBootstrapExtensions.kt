@@ -1,0 +1,235 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.viewModelScope
+import com.example.data.DevenPersistenceManager
+import com.example.data.UserAppPreferences
+import com.example.models.AiResponseStyle
+import com.example.models.CommandDispatchRoute
+import com.example.models.CompiledPromptArtifact
+import com.example.models.ConsoleChatThread
+import com.example.models.ExecutableWorkflowNode
+import com.example.models.KnowledgePack
+import com.example.models.ObsidianVaultNote
+import com.example.models.SharedChannel
+import com.example.models.WorkspaceProject
+import com.example.ui.theme.L
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.Date
+
+/**
+ * Cohesive startup hydration and reactive observer module extracted from MainViewModel
+ * to keep ViewModel orchestration concise and readable.
+ */
+private const val BOOTSTRAP_TAG = "DevenBootstrap"
+
+internal fun MainViewModel.bootstrapInitialStateAndObservers() {
+    DevenPersistenceManager.onPersistenceError = { key ->
+        _uiState.update { state ->
+            state.copy(
+                lastStatusBanner = if (state.isPersian) {
+                    "هشدار: ذخیره محلی ($key) با خطا مواجه شد."
+                } else {
+                    "Warning: local save failed for '$key'."
+                }
+            )
+        }
+    }
+    restoreLightweightPreferencesAndHistory()
+    launchAsyncWorkspaceHydration()
+    launchReactivePersistenceAndSummaryObservers()
+}
+
+private fun MainViewModel.restoreLightweightPreferencesAndHistory() {
+    runCatching {
+        val savedPrefs = DevenPersistenceManager.loadUserPreferences()
+        L.isDarkTheme = savedPrefs.isDarkTheme
+        L.isPersian = savedPrefs.isPersian
+        L.isAdvancedProMode = savedPrefs.isAdvancedProMode
+        _hasCompletedOnboarding.value = savedPrefs.hasCompletedOnboarding
+        val restoredRoute = CommandDispatchRoute.entries.firstOrNull {
+            it.name == savedPrefs.activeCommandRouteName
+        }
+        val savedConsole = DevenPersistenceManager.loadSavedConsoleMessages(_uiState.value.consoleMessages)
+        val defaultThreads = _uiState.value.chatThreads.ifEmpty {
+            listOf(
+                ConsoleChatThread(
+                    id = "thread_main",
+                    title = if (savedPrefs.isPersian) "گفتگوی اصلی" else "Main Thread",
+                    updatedAt = timeFormat.format(Date()),
+                    messages = savedConsole,
+                    isActive = true
+                )
+            )
+        }
+        val savedThreads = DevenPersistenceManager.loadSavedChatThreads(defaultThreads)
+        val activeThread = savedThreads.firstOrNull { it.isActive }
+            ?: savedThreads.firstOrNull()
+            ?: defaultThreads.first()
+        val resolvedMessages = if (savedThreads.size > 1 || activeThread.messages.isNotEmpty()) {
+            activeThread.messages
+        } else {
+            savedConsole
+        }
+        val restoredAiStyle = AiResponseStyle.fromStoredName(savedPrefs.aiResponseStyleName)
+        _uiState.update { current ->
+            current.copy(
+                isDarkTheme = savedPrefs.isDarkTheme,
+                isPersian = savedPrefs.isPersian,
+                isDeveloperDiagnosticsEnabled = savedPrefs.isDeveloperDiagnosticsEnabled,
+                accessibilityDisclosureAccepted = savedPrefs.accessibilityDisclosureAccepted,
+                aiResponseStyle = restoredAiStyle,
+                activeCommandRoute = restoredRoute ?: current.activeCommandRoute,
+                consoleMessages = resolvedMessages,
+                chatThreads = savedThreads,
+                activeChatThreadId = activeThread.id
+            )
+        }
+        val savedSkills = DevenPersistenceManager.loadSavedRecordedSkills(skillStudioCoordinator._recordedSkills.value)
+        if (savedSkills.isNotEmpty()) {
+            skillStudioCoordinator._recordedSkills.value = savedSkills
+        }
+        wave22Coordinator.applyPersistedSteroidsScenariosIfAny()
+        val savedChains = DevenPersistenceManager.loadSavedSkillChains(skillStudioCoordinator._skillChains.value)
+        if (savedChains.isNotEmpty()) {
+            skillStudioCoordinator._skillChains.value = savedChains
+        }
+    }.onFailure { err ->
+        Log.w(BOOTSTRAP_TAG, "Failed to restore initial preferences/history", err)
+        _uiState.update { state ->
+            state.copy(
+                lastStatusBanner = if (state.isPersian) {
+                    "هشدار: بازیابی تنظیمات اولیه با خطا مواجه شد."
+                } else {
+                    "Warning: failed to restore initial preferences."
+                }
+            )
+        }
+    }
+}
+
+private fun MainViewModel.launchAsyncWorkspaceHydration() {
+    viewModelScope.launch {
+        runCatching {
+            val snapshot = _uiState.value
+            val loaded = DevenPersistenceManager.runOnIoDispatcher {
+                val savedPrefs = DevenPersistenceManager.loadUserPreferences()
+                val savedProjects = DevenPersistenceManager.loadSavedProjects(snapshot.projects)
+                val savedMemories = DevenPersistenceManager.loadSavedMemories(snapshot.memories)
+                val savedPrompts = DevenPersistenceManager.loadSavedCompiledPrompts(snapshot.compiledPrompts)
+                val savedNotes = DevenPersistenceManager.loadSavedObsidianNotes(snapshot.obsidianNotes)
+                val savedNodes = DevenPersistenceManager.loadSavedWorkflowGraphNodes(
+                    snapshot.executableWorkflowNodes
+                )
+                val savedChannels = DevenPersistenceManager.loadSavedChannels(snapshot.channels)
+                arrayOf(savedPrefs, savedProjects, savedMemories, savedPrompts, savedNotes, savedNodes, savedChannels)
+            }
+            val savedPrefs = loaded[0] as UserAppPreferences
+            @Suppress("UNCHECKED_CAST")
+            val savedProjects = loaded[1] as List<WorkspaceProject>
+            @Suppress("UNCHECKED_CAST")
+            val savedMemories = loaded[2] as List<KnowledgePack>
+            @Suppress("UNCHECKED_CAST")
+            val savedPrompts = loaded[3] as List<CompiledPromptArtifact>
+            @Suppress("UNCHECKED_CAST")
+            val savedNotes = loaded[4] as List<ObsidianVaultNote>
+            @Suppress("UNCHECKED_CAST")
+            val savedNodes = loaded[5] as List<ExecutableWorkflowNode>
+            @Suppress("UNCHECKED_CAST")
+            val savedChannels = loaded[6] as List<SharedChannel>
+
+            val activeProjId = savedPrefs.activeProjectId
+                .takeIf { id -> id.isNotBlank() && savedProjects.any { it.id == id } }
+                ?: savedProjects.firstOrNull { it.isActive }?.id
+                ?: savedProjects.firstOrNull()?.id
+                ?: _uiState.value.activeProjectId
+            _uiState.update { state ->
+                val resolvedProjects = if (state.projects === snapshot.projects) savedProjects else state.projects
+                val resolvedActiveProjId = if (state.projects === snapshot.projects) activeProjId else state.activeProjectId
+                val resolvedNotes = if (state.obsidianNotes === snapshot.obsidianNotes) {
+                    savedNotes
+                } else {
+                    val existingIds = state.obsidianNotes.map { it.id }.toSet()
+                    state.obsidianNotes + savedNotes.filter { it.id !in existingIds }
+                }
+                val resolvedActiveNoteId = if (state.obsidianNotes === snapshot.obsidianNotes) {
+                    savedNotes.firstOrNull()?.id ?: state.activeObsidianNoteId
+                } else {
+                    state.activeObsidianNoteId
+                }
+                val updated = state.copy(
+                    projects = resolvedProjects,
+                    activeProjectId = resolvedActiveProjId,
+                    memories = if (state.memories === snapshot.memories) savedMemories else state.memories,
+                    compiledPrompts = if (state.compiledPrompts === snapshot.compiledPrompts) savedPrompts else state.compiledPrompts,
+                    activePromptArtifactId = if (state.compiledPrompts === snapshot.compiledPrompts) {
+                        savedPrompts.firstOrNull()?.id ?: state.activePromptArtifactId
+                    } else {
+                        state.activePromptArtifactId
+                    },
+                    obsidianNotes = resolvedNotes,
+                    activeObsidianNoteId = resolvedActiveNoteId,
+                    executableWorkflowNodes = if (state.executableWorkflowNodes === snapshot.executableWorkflowNodes) savedNodes else state.executableWorkflowNodes,
+                    channels = if (state.channels === snapshot.channels) savedChannels else state.channels
+                )
+                updated.copy(
+                    subsystems = DevenPersistenceManager.collectRealSubsystemDiagnostics(updated)
+                )
+            }
+            DevenPersistenceManager.runOnIoDispatcher {
+                DevenPersistenceManager.writeObsidianVaultFiles(_uiState.value.obsidianNotes)
+                DevenPersistenceManager.writeNotebookLmBundleFiles(_uiState.value.notebookBundles)
+            }
+            refreshAccessibilityAndInstalledAppsStatus()
+            refreshDerivedSummaries()
+        }.onFailure { err ->
+            Log.w(BOOTSTRAP_TAG, "Failed to hydrate workspace data asynchronously", err)
+            _uiState.update { state ->
+                state.copy(
+                    lastStatusBanner = if (state.isPersian) {
+                        "هشدار: بارگذاری بخشی از داده‌های محیط کار ناموفق بود."
+                    } else {
+                        "Warning: failed to load part of workspace data."
+                    }
+                )
+            }
+        }
+    }
+}
+
+private fun MainViewModel.launchReactivePersistenceAndSummaryObservers() {
+    viewModelScope.launch(Dispatchers.IO) {
+        skillStudioCoordinator._recordedSkills.drop(1).collect { latestSkills ->
+            DevenPersistenceManager.saveRecordedSkills(latestSkills)
+        }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        skillStudioCoordinator._skillChains.drop(1).collect { latestChains ->
+            DevenPersistenceManager.saveSkillChains(latestChains)
+        }
+    }
+    viewModelScope.launch {
+        combine(
+            _uiState,
+            skillStudioCoordinator._recordedSkills,
+            skillStudioCoordinator._skillTriggerSchedules,
+            cloudAndBackupCoordinator._cloudSyncState,
+            skillStudioCoordinator._skillChains
+        ) { state, skills, schedules, cloud, chains ->
+            Pair(
+                MainInitialStateFactory.buildUnifiedHealthSummary(state, skills, schedules, cloud, chains),
+                MainInitialStateFactory.buildHomeQuickSummary(state, skills)
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (health, homeQuick) ->
+                _unifiedHealthSummary.value = health
+                _homeQuickSummary.value = homeQuick
+            }
+    }
+}

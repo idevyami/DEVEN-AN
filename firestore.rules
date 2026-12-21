@@ -1,0 +1,373 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Security Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // Entity 1 Validation Helper: CloudWorkspaceSnapshot
+    function isValidWorkspaceSnapshot(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.harmonyScorePercent is int && data.harmonyScorePercent >= 0 && data.harmonyScorePercent <= 100 &&
+        data.alignedSubsystemsCount is int && data.alignedSubsystemsCount >= 0 && data.alignedSubsystemsCount <= 10 &&
+        data.sha256DigestHex is string && data.sha256DigestHex.size() >= 8 && data.sha256DigestHex.size() <= 128 &&
+        data.powerProfileName in ['TURBO_LOW_LATENCY', 'BALANCED_SMART', 'BATTERY_ECO_SAVER'] &&
+        data.summaryFa is string && data.summaryFa.size() <= 1000 &&
+        data.summaryEn is string && data.summaryEn.size() <= 1000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 2 Validation Helper: CloudObsidianNote
+    function isValidObsidianNote(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+        data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 160 &&
+        data.markdownBody is string && data.markdownBody.size() <= 40000 &&
+        isValidStringList(data.wikiLinks, 40) &&
+        isValidStringList(data.tags, 25) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 3 Validation Helper: CloudSteroidsSession
+    function isValidSteroidsSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.masterGoalTitleFa is string && data.masterGoalTitleFa.size() >= 1 && data.masterGoalTitleFa.size() <= 500 &&
+        data.masterGoalTitleEn is string && data.masterGoalTitleEn.size() >= 1 && data.masterGoalTitleEn.size() <= 500 &&
+        data.compactCapsuleDigest is string && data.compactCapsuleDigest.size() <= 16000 &&
+        data.activeAppChain is string && data.activeAppChain.size() <= 500 &&
+        data.completedStepsCount is int && data.completedStepsCount >= 0 && data.completedStepsCount <= 10000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 4 Validation Helper: CloudRecordedSkill
+    function isValidRecordedSkill(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 &&
+        data.titleFa is string && data.titleFa.size() >= 1 && data.titleFa.size() <= 240 &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 240 &&
+        data.descriptionFa is string && data.descriptionFa.size() <= 1000 &&
+        data.descriptionEn is string && data.descriptionEn.size() <= 1000 &&
+        data.category in ['APP_CONNECT', 'PHONE_CONTROL', 'AI_WORKFLOW', 'HYBRID_OMNI'] &&
+        data.voiceTriggerPhrase is string && data.voiceTriggerPhrase.size() <= 160 &&
+        data.skillMarkdown is string && data.skillMarkdown.size() >= 1 && data.skillMarkdown.size() <= 40000 &&
+        data.stepsCount is int && data.stepsCount >= 0 && data.stepsCount <= 100 &&
+        data.runsCount is int && data.runsCount >= 0 && data.runsCount <= 100000 &&
+        data.pinnedToWidget is bool &&
+        data.scheduledEnabled is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 5 Validation Helper: CloudSharedSkill
+    function isValidSharedSkill(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 &&
+        data.titleFa is string && data.titleFa.size() >= 1 && data.titleFa.size() <= 240 &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 240 &&
+        data.descriptionFa is string && data.descriptionFa.size() <= 1000 &&
+        data.descriptionEn is string && data.descriptionEn.size() <= 1000 &&
+        data.category in ['APP_CONNECT', 'PHONE_CONTROL', 'AI_WORKFLOW', 'HYBRID_OMNI'] &&
+        data.voiceTriggerPhrase is string && data.voiceTriggerPhrase.size() <= 160 &&
+        data.skillMarkdown is string && data.skillMarkdown.size() >= 1 && data.skillMarkdown.size() <= 40000 &&
+        data.stepsCount is int && data.stepsCount >= 1 && data.stepsCount <= 100 &&
+        data.installsCount is int && data.installsCount >= 0 && data.installsCount <= 1000000 &&
+        isValidStringList(data.tags, 15) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 6 Validation Helper: CloudChatThread
+    function isValidChatThread(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.summaryPreview is string && data.summaryPreview.size() <= 1000 &&
+        isValidStringList(data.recentMessages, 40) &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.pinnedCount is int && data.pinnedCount >= 0 && data.pinnedCount <= 500 &&
+        data.activeThread is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // Entity 7 Validation Helper: CloudWorkspaceProject
+    function isValidWorkspaceProject(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.status in ['ACTIVE', 'PLANNING', 'COMPLETED', 'ARCHIVED'] &&
+        isValidStringList(data.taskSummaries, 60) &&
+        data.completedTasksCount is int && data.completedTasksCount >= 0 && data.completedTasksCount <= 5000 &&
+        data.totalTasksCount is int && data.totalTasksCount >= 0 && data.totalTasksCount <= 5000 &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // User-scoped collections under /users/{userId}
+    match /users/{userId} {
+      allow get, list: if isOwner(userId);
+      allow create, update, delete: if false;
+
+      match /workspace_snapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(snapshotId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(snapshotId) &&
+          incoming().keys().hasAll([
+            'userId', 'harmonyScorePercent', 'alignedSubsystemsCount',
+            'sha256DigestHex', 'powerProfileName', 'summaryFa', 'summaryEn',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'harmonyScorePercent', 'alignedSubsystemsCount',
+            'sha256DigestHex', 'powerProfileName', 'summaryFa', 'summaryEn',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidWorkspaceSnapshot(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(snapshotId) &&
+          isValidWorkspaceSnapshot(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'harmonyScorePercent', 'alignedSubsystemsCount', 'sha256DigestHex',
+            'powerProfileName', 'summaryFa', 'summaryEn', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+
+      match /obsidian_notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(noteId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'folder', 'markdownBody',
+            'wikiLinks', 'tags', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'folder', 'markdownBody',
+            'wikiLinks', 'tags', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidObsidianNote(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(noteId) &&
+          isValidObsidianNote(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'folder', 'markdownBody', 'wikiLinks', 'tags', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      match /steroids_sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(sessionId) &&
+          incoming().keys().hasAll([
+            'userId', 'masterGoalTitleFa', 'masterGoalTitleEn',
+            'compactCapsuleDigest', 'activeAppChain', 'completedStepsCount',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'masterGoalTitleFa', 'masterGoalTitleEn',
+            'compactCapsuleDigest', 'activeAppChain', 'completedStepsCount',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidSteroidsSession(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(sessionId) &&
+          isValidSteroidsSession(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'masterGoalTitleFa', 'masterGoalTitleEn', 'compactCapsuleDigest',
+            'activeAppChain', 'completedStepsCount', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      match /recorded_skills/{skillId} {
+        allow get: if isOwner(userId) && isValidId(skillId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(skillId) &&
+          incoming().keys().hasAll([
+            'userId', 'slug', 'titleFa', 'titleEn', 'descriptionFa', 'descriptionEn',
+            'category', 'voiceTriggerPhrase', 'skillMarkdown', 'stepsCount',
+            'runsCount', 'pinnedToWidget', 'scheduledEnabled', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'slug', 'titleFa', 'titleEn', 'descriptionFa', 'descriptionEn',
+            'category', 'voiceTriggerPhrase', 'skillMarkdown', 'stepsCount',
+            'runsCount', 'pinnedToWidget', 'scheduledEnabled', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidRecordedSkill(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(skillId) &&
+          isValidRecordedSkill(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'titleFa', 'titleEn', 'descriptionFa', 'descriptionEn',
+            'category', 'voiceTriggerPhrase', 'skillMarkdown', 'stepsCount',
+            'runsCount', 'pinnedToWidget', 'scheduledEnabled', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(skillId);
+      }
+
+      match /chat_threads/{threadId} {
+        allow get: if isOwner(userId) && isValidId(threadId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(threadId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'summaryPreview', 'recentMessages',
+            'messageCount', 'pinnedCount', 'activeThread', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'summaryPreview', 'recentMessages',
+            'messageCount', 'pinnedCount', 'activeThread', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidChatThread(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(threadId) &&
+          isValidChatThread(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'summaryPreview', 'recentMessages',
+            'messageCount', 'pinnedCount', 'activeThread', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(threadId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'description', 'status', 'taskSummaries',
+            'completedTasksCount', 'totalTasksCount', 'progressPercent',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'description', 'status', 'taskSummaries',
+            'completedTasksCount', 'totalTasksCount', 'progressPercent',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidWorkspaceProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidWorkspaceProject(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'status', 'taskSummaries',
+            'completedTasksCount', 'totalTasksCount', 'progressPercent', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+    }
+
+    // Authenticated Cloud Shared Skill Gallery
+    match /shared_skills/{skillId} {
+      allow get: if isSignedIn() && isValidId(skillId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(skillId) &&
+        incoming().keys().hasAll([
+          'authorUid', 'authorName', 'slug', 'titleFa', 'titleEn',
+          'descriptionFa', 'descriptionEn', 'category', 'voiceTriggerPhrase',
+          'skillMarkdown', 'stepsCount', 'installsCount', 'tags',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'authorUid', 'authorName', 'slug', 'titleFa', 'titleEn',
+          'descriptionFa', 'descriptionEn', 'category', 'voiceTriggerPhrase',
+          'skillMarkdown', 'stepsCount', 'installsCount', 'tags',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().installsCount == 0 &&
+        isValidSharedSkill(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(skillId) &&
+        isValidSharedSkill(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            request.auth.uid == existing().authorUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'slug', 'titleFa', 'titleEn', 'descriptionFa', 'descriptionEn',
+              'category', 'voiceTriggerPhrase', 'skillMarkdown', 'stepsCount', 'tags', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['installsCount', 'updatedAt']) &&
+            incoming().installsCount == existing().installsCount + 1
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(skillId) && request.auth.uid == existing().authorUid;
+    }
+  }
+}

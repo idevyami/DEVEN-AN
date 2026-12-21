@@ -1,0 +1,485 @@
+{
+  "entities": {
+    "CloudWorkspaceSnapshot": {
+      "title": "CloudWorkspaceSnapshot",
+      "description": "Synchronized 10-subsystem omni-sync snapshot including SHA-256 manifest, harmony score, and mobile power profile.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "harmonyScorePercent": {
+          "type": "integer",
+          "description": "Overall 10-subsystem harmony score from 0 to 100"
+        },
+        "alignedSubsystemsCount": {
+          "type": "integer",
+          "description": "Count of aligned subsystems (0 to 10)"
+        },
+        "sha256DigestHex": {
+          "type": "string",
+          "description": "64-char hex SHA-256 integrity manifest digest"
+        },
+        "powerProfileName": {
+          "type": "string",
+          "enum": ["TURBO_LOW_LATENCY", "BALANCED_SMART", "BATTERY_ECO_SAVER"],
+          "description": "Active mobile hardware battery profile"
+        },
+        "summaryFa": {
+          "type": "string",
+          "description": "Persian sync summary"
+        },
+        "summaryEn": {
+          "type": "string",
+          "description": "English sync summary"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "harmonyScorePercent",
+        "alignedSubsystemsCount",
+        "sha256DigestHex",
+        "powerProfileName",
+        "summaryFa",
+        "summaryEn",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudObsidianNote": {
+      "title": "CloudObsidianNote",
+      "description": "User-owned Obsidian Markdown note synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Note title"
+        },
+        "folder": {
+          "type": "string",
+          "description": "Vault folder path"
+        },
+        "markdownBody": {
+          "type": "string",
+          "description": "Markdown content body"
+        },
+        "wikiLinks": {
+          "type": "array",
+          "description": "Bounded list of extracted WikiLink strings"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of note tags"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "folder",
+        "markdownBody",
+        "wikiLinks",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudSteroidsSession": {
+      "title": "CloudSteroidsSession",
+      "description": "Synchronized Mobile AI-on-Steroids goal session, compact capsules, and scenario metadata.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "masterGoalTitleFa": {
+          "type": "string",
+          "description": "Persian master goal title"
+        },
+        "masterGoalTitleEn": {
+          "type": "string",
+          "description": "English master goal title"
+        },
+        "compactCapsuleDigest": {
+          "type": "string",
+          "description": "Latest compacted context resume capsule"
+        },
+        "activeAppChain": {
+          "type": "string",
+          "description": "Active multi-app Swarm Relay chain"
+        },
+        "completedStepsCount": {
+          "type": "integer",
+          "description": "Completed autonomous steps count"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "masterGoalTitleFa",
+        "masterGoalTitleEn",
+        "compactCapsuleDigest",
+        "activeAppChain",
+        "completedStepsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudRecordedSkill": {
+      "title": "CloudRecordedSkill",
+      "description": "User-recorded Claude-style reusable SKILL.md automation blueprint synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe lowercase skill slug for SKILL.md"
+        },
+        "titleFa": {
+          "type": "string",
+          "description": "Persian skill title"
+        },
+        "titleEn": {
+          "type": "string",
+          "description": "English skill title"
+        },
+        "descriptionFa": {
+          "type": "string",
+          "description": "Persian skill description"
+        },
+        "descriptionEn": {
+          "type": "string",
+          "description": "English skill description"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["APP_CONNECT", "PHONE_CONTROL", "AI_WORKFLOW", "HYBRID_OMNI"],
+          "description": "Skill domain category"
+        },
+        "voiceTriggerPhrase": {
+          "type": "string",
+          "description": "Voice copilot activation phrase"
+        },
+        "skillMarkdown": {
+          "type": "string",
+          "description": "Compiled SKILL.md blueprint document"
+        },
+        "stepsCount": {
+          "type": "integer",
+          "description": "Number of executable steps in this skill"
+        },
+        "runsCount": {
+          "type": "integer",
+          "description": "Total completed executions"
+        },
+        "pinnedToWidget": {
+          "type": "boolean",
+          "description": "Whether pinned to the Android Home Screen widget"
+        },
+        "scheduledEnabled": {
+          "type": "boolean",
+          "description": "Whether automated background scheduling is enabled"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "slug",
+        "titleFa",
+        "titleEn",
+        "descriptionFa",
+        "descriptionEn",
+        "category",
+        "voiceTriggerPhrase",
+        "skillMarkdown",
+        "stepsCount",
+        "runsCount",
+        "pinnedToWidget",
+        "scheduledEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudSharedSkill": {
+      "title": "CloudSharedSkill",
+      "description": "Community-shared reusable SKILL.md template published by an authenticated user and installable by signed-in DEVEN users.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "description": "Authenticated author Firebase UID"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Author display name"
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe lowercase skill slug"
+        },
+        "titleFa": {
+          "type": "string",
+          "description": "Persian skill title"
+        },
+        "titleEn": {
+          "type": "string",
+          "description": "English skill title"
+        },
+        "descriptionFa": {
+          "type": "string",
+          "description": "Persian skill description"
+        },
+        "descriptionEn": {
+          "type": "string",
+          "description": "English skill description"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["APP_CONNECT", "PHONE_CONTROL", "AI_WORKFLOW", "HYBRID_OMNI"],
+          "description": "Skill domain category"
+        },
+        "voiceTriggerPhrase": {
+          "type": "string",
+          "description": "Voice copilot activation phrase"
+        },
+        "skillMarkdown": {
+          "type": "string",
+          "description": "Standard compiled SKILL.md blueprint"
+        },
+        "stepsCount": {
+          "type": "integer",
+          "description": "Number of executable steps"
+        },
+        "installsCount": {
+          "type": "integer",
+          "description": "Number of times installed from the cloud gallery"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of skill tags"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "slug",
+        "titleFa",
+        "titleEn",
+        "descriptionFa",
+        "descriptionEn",
+        "category",
+        "voiceTriggerPhrase",
+        "skillMarkdown",
+        "stepsCount",
+        "installsCount",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudChatThread": {
+      "title": "CloudChatThread",
+      "description": "User-owned Nexus Console chat thread synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Chat thread title"
+        },
+        "summaryPreview": {
+          "type": "string",
+          "description": "Latest message excerpt for quick thread preview"
+        },
+        "recentMessages": {
+          "type": "array",
+          "description": "Bounded native list of formatted recent messages"
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total messages in this chat thread"
+        },
+        "pinnedCount": {
+          "type": "integer",
+          "description": "Pinned messages count in this thread"
+        },
+        "activeThread": {
+          "type": "boolean",
+          "description": "Whether this thread was the user's active thread"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "summaryPreview",
+        "recentMessages",
+        "messageCount",
+        "pinnedCount",
+        "activeThread",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudWorkspaceProject": {
+      "title": "CloudWorkspaceProject",
+      "description": "User-owned DEVEN workspace project and bounded task summaries synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase UID"
+        },
+        "name": {
+          "type": "string",
+          "description": "Project display name"
+        },
+        "description": {
+          "type": "string",
+          "description": "Project objective and scope description"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "PLANNING", "COMPLETED", "ARCHIVED"],
+          "description": "Project lifecycle status"
+        },
+        "taskSummaries": {
+          "type": "array",
+          "description": "Bounded native list of formatted task entries"
+        },
+        "completedTasksCount": {
+          "type": "integer",
+          "description": "Completed project tasks count"
+        },
+        "totalTasksCount": {
+          "type": "integer",
+          "description": "Total project tasks count"
+        },
+        "progressPercent": {
+          "type": "integer",
+          "description": "Completion percentage from 0 to 100"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "description",
+        "status",
+        "taskSummaries",
+        "completedTasksCount",
+        "totalTasksCount",
+        "progressPercent",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/workspace_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceSnapshot" },
+      "description": "Per-user 10-subsystem Omni-Sync workspace snapshots."
+    },
+    "/users/{userId}/obsidian_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/CloudObsidianNote" },
+      "description": "Per-user synchronized Obsidian Markdown vault notes."
+    },
+    "/users/{userId}/steroids_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CloudSteroidsSession" },
+      "description": "Per-user synchronized Mobile AI-on-Steroids goal sessions and compact capsules."
+    },
+    "/users/{userId}/recorded_skills/{skillId}": {
+      "schema": { "$ref": "#/entities/CloudRecordedSkill" },
+      "description": "Per-user recorded reusable SKILL.md blueprints synced across devices."
+    },
+    "/users/{userId}/chat_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/CloudChatThread" },
+      "description": "Per-user synchronized Nexus Console chat threads."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceProject" },
+      "description": "Per-user synchronized workspace projects and task summaries."
+    },
+    "/shared_skills/{skillId}": {
+      "schema": { "$ref": "#/entities/CloudSharedSkill" },
+      "description": "Authenticated community gallery of shared SKILL.md blueprints."
+    }
+  }
+}

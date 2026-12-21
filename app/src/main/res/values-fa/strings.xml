@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DEVEN</string>
+    <string name="accessibility_service_description">سرویس دسترسی‌پذیری DEVEN برای کمک به خودکارسازی تعامل‌های چند‌هوش مصنوعی، انتقال پرامپت و اجرای گردش‌کارهای میان‌اپلیکیشنی تنها پس از رضایت صریح کاربر استفاده می‌شود.</string>
+    <string name="chat_title">کنسول فرماندهی نکسوس</string>
+    <string name="chat_empty_title">شروع فرماندهی هوشمند</string>
+    <string name="chat_empty_subtitle">دستورهای خود را به زبان طبیعی برای پروژه، شورای هوش مصنوعی و گردش‌کارهای اجرایی ارسال کنید</string>
+    <string name="chat_input_placeholder">دستور، پرسش پژوهشی یا فرمان اجرایی بنویسید…</string>
+    <string name="chat_send">ارسال</string>
+    <string name="chat_new_session">گفتگوی جدید</string>
+    <string name="chat_clear_history">پاک‌سازی کنسول</string>
+    <string name="chat_copy_to_clipboard">کپی در حافظه</string>
+    <string name="chat_copied_to_clipboard">در حافظه کپی شد</string>
+    <string name="phase4_provenance_ready">زیرساخت ردیابی و پردازش پس‌زمینه DEVEN آماده است</string>
+    <string name="widget_title_label">کنسول فرماندهی DEVEN</string>
+    <string name="widget_description">همگام‌سازی سریع، دستیار صوتی دوزبانه و توقف اضطراری DEVEN</string>
+    <string name="widget_action_sync">همگام‌سازی</string>
+    <string name="widget_action_voice">صوت AI</string>
+    <string name="widget_action_kill">توقف فوری</string>
+    <string name="widget_action_note">+ یادداشت</string>
+    <string name="widget_action_task">+ وظیفه</string>
+    <string name="shortcut_note_short">یادداشت سریع</string>
+    <string name="shortcut_note_long">ثبت یک یادداشت Markdown در خزانه</string>
+    <string name="shortcut_task_short">وظیفه سریع</string>
+    <string name="shortcut_task_long">افزودن وظیفه به پروژه فعال</string>
+    <string name="shortcut_voice_short">دستیار صوتی</string>
+    <string name="shortcut_voice_long">شروع گفتگوی زنده با دستیار صوتی</string>
+    <string name="qs_tile_label">همگام‌سازی DEVEN</string>
+</resources>

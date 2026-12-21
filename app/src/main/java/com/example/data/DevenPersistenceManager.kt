@@ -1,0 +1,1170 @@
+package com.example.data
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import com.example.NexusApplication
+import com.example.models.AiProviderRegistryEntry
+import com.example.models.AiResponseStyle
+import com.example.models.AiSpecialistProfile
+import com.example.models.LocalStorageStats
+import com.example.models.ChannelMessage
+import com.example.models.CompiledPromptArtifact
+import com.example.models.ConsoleChatThread
+import com.example.models.ConsoleMessage
+import com.example.models.ContextSelectionState
+import com.example.models.EvnAcceptanceCriterionItem
+import com.example.models.ExecutableWorkflowNode
+import com.example.models.ExecutionCheckpointSnapshot
+import com.example.models.ExternalAgentTarget
+import com.example.models.HonestNotebookLmBundle
+import com.example.models.InstalledAiAppProfile
+import com.example.models.KnowledgePack
+import com.example.models.MainUiState
+import com.example.models.McpServerNode
+import com.example.models.NotebookLmSourceBundle
+import com.example.models.ObsidianVaultNote
+import com.example.models.OsSubsystem
+import com.example.models.RoundtableSavedSessionRecord
+import com.example.models.ScopedAgentGrant
+import com.example.models.SharedChannel
+import com.example.models.StructuredObservabilityEvent
+import com.example.models.DisplayDensityMode
+import com.example.models.CompletedFocusRecord
+import com.example.models.FocusSessionState
+import com.example.models.FocusTimerCodec
+import com.example.models.HistoryArchiveEntry
+import com.example.models.HistoryArchiveManager
+import com.example.models.TaskReminderCodec
+import com.example.models.TaskReminderEntry
+import com.example.models.VaultNoteVersionSnapshot
+import com.example.models.VaultVersionCodec
+import com.example.models.WorkflowPriorityRule
+import com.example.models.WorkflowRuleCodec
+import com.example.models.ChatThreadFolderHelper
+import com.example.models.DailyBriefingCodec
+import com.example.models.DailyBriefingResult
+import com.example.models.SafetyCheckpointCodec
+import com.example.models.SafetyCheckpointRecord
+import com.example.models.SteroidsAppControlScenario
+import com.example.models.SteroidsScenarioCodec
+import com.example.models.WorkspaceProject
+import com.example.skills.RecordedSkill
+import com.example.skills.SkillChainWorkflow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import com.example.models.DevenDateFormats
+import java.io.File
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+data class UserAppPreferences(
+    val isDarkTheme: Boolean = true,
+    val isPersian: Boolean = true,
+    val isAdvancedProMode: Boolean = false,
+    val activeCommandRouteName: String = "",
+    val activeProjectId: String = "",
+    val hasCompletedOnboarding: Boolean = false,
+    val aiResponseStyleName: String = AiResponseStyle.BALANCED.name,
+    val isDeveloperDiagnosticsEnabled: Boolean = false,
+    val accessibilityDisclosureAccepted: Boolean = false
+)
+
+/**
+ * Modular persistence facade for DEVEN Command OS.
+ * Owns SharedPreferences & local vault file I/O while delegating JSON codecs to
+ * [DevenJsonSerializationCodec] and prompt/evaluation logic to [DevenPromptAndEvaluationEngine].
+ */
+object DevenPersistenceManager {
+
+    private const val TAG = "DevenPersistence"
+
+    @Volatile
+    var onPersistenceError: ((String) -> Unit)? = null
+
+    private const val PREFS_NAME = "deven_hybrid_vault_prefs"
+    private const val KEY_SYNC_COUNT = "sync_count"
+    private const val KEY_LAST_SYNC_TIME = "last_sync_time"
+    private const val KEY_CUSTOM_NOTES_JSON = "custom_obsidian_notes_json"
+    private const val KEY_WORKFLOW_GRAPH_JSON = "saved_workflow_graph_nodes_json"
+    private const val KEY_OBSERVABILITY_AUDIT_JSON = "saved_observability_events_json"
+    private const val KEY_SAVED_PROJECTS_JSON = "saved_workspace_projects_json"
+    private const val KEY_SAVED_MEMORIES_JSON = "saved_semantic_memories_json"
+    private const val KEY_SAVED_PROMPTS_JSON = "saved_compiled_prompts_json"
+    private const val KEY_SAVED_CHANNELS_JSON = "saved_shared_channels_json"
+    private const val KEY_SAVED_RECORDED_SKILLS_JSON = "saved_recorded_skills_json"
+    private const val KEY_SAVED_CONSOLE_MESSAGES_JSON = "saved_console_messages_json"
+    private const val KEY_SAVED_CHAT_THREADS_JSON = "saved_chat_threads_json"
+    private const val KEY_SAVED_SKILL_CHAINS_JSON = "saved_skill_chains_json"
+    private const val KEY_SAVED_ROUNDTABLE_HISTORY_JSON = "saved_roundtable_history_json"
+    private const val KEY_PREF_DARK_THEME = "pref_is_dark_theme"
+    private const val KEY_PREF_PERSIAN = "pref_is_persian"
+    private const val KEY_PREF_PRO_MODE = "pref_is_advanced_pro_mode"
+    private const val KEY_PREF_COMMAND_ROUTE = "pref_active_command_route"
+    private const val KEY_PREF_ACTIVE_PROJECT = "pref_active_project_id"
+    private const val KEY_PREF_ONBOARDING_DONE = "pref_has_completed_onboarding"
+    private const val KEY_PREF_AI_STYLE = "pref_ai_response_style"
+    private const val KEY_PREF_DEV_DIAGNOSTICS = "pref_is_developer_diagnostics_enabled"
+    private const val KEY_PREF_A11Y_DISCLOSURE = "pref_accessibility_disclosure_accepted"
+    private const val KEY_SAVED_HISTORY_ARCHIVE_JSON = "saved_wave19_history_archive_json"
+    private const val KEY_SAVED_TASK_REMINDERS_JSON = "saved_wave19_task_reminders_json"
+    private const val KEY_PREF_DISPLAY_DENSITY = "pref_wave19_display_density"
+    private const val KEY_SAVED_FOCUS_STATE_JSON = "saved_wave20_focus_state_json"
+    private const val KEY_SAVED_FOCUS_HISTORY_JSON = "saved_wave20_focus_history_json"
+    private const val KEY_SAVED_VAULT_VERSIONS_JSON = "saved_wave20_vault_versions_json"
+    private const val KEY_SAVED_WORKFLOW_RULES_JSON = "saved_wave20_workflow_rules_json"
+    private const val KEY_SAVED_THREAD_FOLDERS_JSON = "saved_wave20_thread_folders_json"
+    private const val KEY_SAVED_DAILY_BRIEFING_JSON = "saved_wave21_daily_briefing_json"
+    private const val KEY_SAFETY_CHECKPOINTS_JSON = "saved_wave22_safety_checkpoints_json"
+    private const val KEY_CUSTOM_STEROIDS_SCENARIOS_JSON = "saved_wave22_steroids_scenarios_json"
+
+    const val MAX_CONSOLE_MESSAGES = 80
+    const val MAX_CHAT_THREADS = 15
+    const val MAX_OBSERVABILITY_EVENTS = 50
+    const val MAX_EVENT_LOGS = 50
+    const val MAX_ROUNDTABLE_HISTORY = 20
+
+    private const val WRITE_DEBOUNCE_MS = 250L
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private data class PendingWrite(val generation: Long, val action: () -> Unit)
+
+    private val queueLock = Any()
+    private val pendingWriteJobs = ConcurrentHashMap<String, Job>()
+    private val pendingWriteActions = ConcurrentHashMap<String, PendingWrite>()
+    private val pendingWriteGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val writeLocks = ConcurrentHashMap<String, Any>()
+
+    private fun lockFor(key: String): Any = writeLocks.computeIfAbsent(key) { Any() }
+    private fun generationFor(key: String): AtomicLong = pendingWriteGenerations.computeIfAbsent(key) { AtomicLong(0L) }
+
+    @Volatile
+    var asyncDebounceEnabled: Boolean = true
+
+    fun pendingWriteCount(): Int = pendingWriteActions.size
+
+    private fun enqueueDebouncedWrite(key: String, writeAction: () -> Unit) {
+        val gen: Long
+        val previousJob: Job?
+        synchronized(queueLock) {
+            gen = generationFor(key).incrementAndGet()
+            previousJob = pendingWriteJobs.remove(key)
+            if (!asyncDebounceEnabled) {
+                pendingWriteActions.remove(key)
+            } else {
+                pendingWriteActions[key] = PendingWrite(gen, writeAction)
+            }
+        }
+        previousJob?.cancel()
+        if (!asyncDebounceEnabled) {
+            synchronized(lockFor(key)) {
+                if (generationFor(key).get() == gen) {
+                    runCatching { writeAction() }.onFailure { err ->
+                        Log.w(TAG, "Immediate persistence write failed for key=$key", err)
+                        onPersistenceError?.invoke(key)
+                    }
+                }
+            }
+            return
+        }
+        val job = persistenceScope.launch {
+            delay(WRITE_DEBOUNCE_MS)
+            synchronized(lockFor(key)) {
+                val pending = synchronized(queueLock) {
+                    val current = pendingWriteActions[key]
+                    if (current == null || current.generation != gen || generationFor(key).get() != gen) {
+                        null
+                    } else {
+                        pendingWriteActions.remove(key)
+                        pendingWriteJobs.remove(key)
+                        current
+                    }
+                } ?: return@launch
+                runCatching { pending.action() }.onFailure { err ->
+                    Log.w(TAG, "Debounced persistence write failed for key=$key", err)
+                    onPersistenceError?.invoke(key)
+                }
+            }
+        }
+        synchronized(queueLock) {
+            if (generationFor(key).get() == gen) {
+                pendingWriteJobs[key] = job
+            } else {
+                job.cancel()
+            }
+        }
+    }
+
+    /**
+     * Immediately drains and executes all coalesced debounced persistence writes.
+     * Call from Activity.onStop(), ViewModel.onCleared(), or unit tests.
+     */
+    fun flushPendingWritesNow() {
+        val keys = synchronized(queueLock) { pendingWriteActions.keys.toList() }
+        keys.forEach { key ->
+            flushPendingWriteForKey(key)
+        }
+    }
+
+    private fun flushPendingWriteForKey(key: String) {
+        val jobToCancel = synchronized(queueLock) { pendingWriteJobs.remove(key) }
+        jobToCancel?.cancel()
+        synchronized(lockFor(key)) {
+            val pending = synchronized(queueLock) {
+                val current = pendingWriteActions.remove(key)
+                if (current != null) {
+                    generationFor(key).incrementAndGet()
+                }
+                current
+            }
+            if (pending != null) {
+                runCatching { pending.action() }.onFailure { err ->
+                    Log.w(TAG, "Flushed persistence write failed for key=$key", err)
+                    onPersistenceError?.invoke(key)
+                }
+            }
+        }
+    }
+
+    suspend fun <T> runOnIoDispatcher(block: () -> T): T = withContext(Dispatchers.IO) {
+        block()
+    }
+
+    private val isoFormat = DevenDateFormats.isoDateTime
+
+    fun safeAppContext(): Context? = appContext()
+
+    private fun appContext(): Context? = try {
+        NexusApplication.instance.applicationContext
+    } catch (_: Exception) {
+        null
+    }
+
+    // ─── Local Vault & Bundle File I/O ──────────────────────────────────────
+
+    internal fun buildSafeVaultFileName(note: ObsidianVaultNote, fallbackIndex: Int = 0): String {
+        val sanitized = note.title
+            .replace(Regex("[^a-zA-Z0-9آ-ی_\\-]"), "_")
+            .trim('_')
+            .take(48)
+        val base = sanitized.ifBlank {
+            note.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(32).ifBlank { "note_$fallbackIndex" }
+        }
+        return "$base.md"
+    }
+
+    /**
+     * Writes Vault markdown notes to [vaultDir] with per-file error isolation and removes
+     * orphaned `.md` files strictly inside [vaultDir] that are no longer present in [notes].
+     * Returns the number of files written successfully.
+     */
+    internal fun syncObsidianVaultMarkdownFiles(
+        vaultDir: File,
+        notes: List<ObsidianVaultNote>
+    ): Int {
+        val dirReady = runCatching {
+            if (!vaultDir.exists()) vaultDir.mkdirs()
+            vaultDir.isDirectory
+        }.getOrDefault(false)
+        if (!dirReady) return 0
+
+        val canonicalDir = runCatching { vaultDir.canonicalPath }.getOrNull() ?: return 0
+        val expectedFileNames = LinkedHashSet<String>()
+        var writtenCount = 0
+
+        notes.forEachIndexed { index, note ->
+            val safeFileName = buildSafeVaultFileName(note, index)
+            expectedFileNames.add(safeFileName)
+            val wrote = runCatching {
+                val file = File(vaultDir, safeFileName)
+                if (file.parentFile?.canonicalPath != canonicalDir) return@runCatching false
+                val fullContent = buildString {
+                    appendLine(note.yamlFrontmatter.trim())
+                    appendLine()
+                    appendLine(note.markdownBody.trim())
+                }
+                file.writeText(fullContent)
+                true
+            }.getOrDefault(false)
+            if (wrote) writtenCount++
+        }
+
+        // Clean up orphaned .md files strictly inside obsidian_vault/
+        runCatching {
+            vaultDir.listFiles()?.forEach { child ->
+                if (child.isFile &&
+                    child.extension.equals("md", ignoreCase = true) &&
+                    child.parentFile?.canonicalPath == canonicalDir &&
+                    !expectedFileNames.contains(child.name)
+                ) {
+                    child.delete()
+                }
+            }
+        }
+        return writtenCount
+    }
+
+    fun writeObsidianVaultFiles(notes: List<ObsidianVaultNote>): Int {
+        val ctx = appContext() ?: return notes.size
+        val snapshot = notes.toList()
+        enqueueDebouncedWrite(KEY_CUSTOM_NOTES_JSON) {
+            val vaultDir = File(ctx.filesDir, "obsidian_vault")
+            syncObsidianVaultMarkdownFiles(vaultDir, snapshot)
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CUSTOM_NOTES_JSON, DevenJsonSerializationCodec.obsidianNotesToJsonArray(snapshot).toString())
+                .apply()
+        }
+        return snapshot.size
+    }
+
+    fun loadSavedObsidianNotes(defaults: List<ObsidianVaultNote>): List<ObsidianVaultNote> {
+        flushPendingWriteForKey(KEY_CUSTOM_NOTES_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_NOTES_JSON, null)
+            ?: return defaults
+        return try {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return defaults
+            DevenJsonSerializationCodec.obsidianNotesFromJsonArray(arr).ifEmpty { defaults }
+        } catch (_: Exception) {
+            defaults
+        }
+    }
+
+    fun writeNotebookLmBundleFiles(bundles: List<NotebookLmSourceBundle>): Int {
+        val ctx = appContext() ?: return bundles.size
+        val snapshot = bundles.toList()
+        return try {
+            val bundleDir = File(ctx.filesDir, "notebooklm_bundles")
+            if (!bundleDir.exists()) bundleDir.mkdirs()
+            val canonicalDir = bundleDir.canonicalPath
+            snapshot.forEachIndexed { idx, bundle ->
+                runCatching {
+                    val safeId = bundle.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(48).ifBlank { "bundle_$idx" }
+                    val target = File(bundleDir, "${safeId}_source_pack.md")
+                    if (target.parentFile?.canonicalPath == canonicalDir) {
+                        target.writeText(bundle.compiledDocument)
+                    }
+                }
+            }
+            snapshot.size
+        } catch (_: Exception) {
+            snapshot.size
+        }
+    }
+
+    fun recordHybridTierSync(totalItems: Int): String {
+        val nowStr = isoFormat.format(Date())
+        val ctx = appContext() ?: return nowStr
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_SYNC_COUNT, totalItems)
+                .putString(KEY_LAST_SYNC_TIME, nowStr)
+                .apply()
+        } catch (_: Exception) {
+        }
+        return nowStr
+    }
+
+    fun shareTextArtifact(context: Context, title: String, content: String) {
+        try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, content)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(sendIntent, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ─── SharedPreferences Persistence (Delegates to DevenJsonSerializationCodec) ─
+
+    fun saveProjects(projects: List<WorkspaceProject>) {
+        val ctx = appContext() ?: return
+        val snapshot = projects.toList()
+        enqueueDebouncedWrite(KEY_SAVED_PROJECTS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_PROJECTS_JSON, projectsToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedProjects(defaults: List<WorkspaceProject>): List<WorkspaceProject> {
+        flushPendingWriteForKey(KEY_SAVED_PROJECTS_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_PROJECTS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else projectsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveMemories(memories: List<KnowledgePack>) {
+        val ctx = appContext() ?: return
+        val snapshot = memories.toList()
+        enqueueDebouncedWrite(KEY_SAVED_MEMORIES_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_MEMORIES_JSON, DevenJsonSerializationCodec.memoriesToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedMemories(defaults: List<KnowledgePack>): List<KnowledgePack> {
+        flushPendingWriteForKey(KEY_SAVED_MEMORIES_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_MEMORIES_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else DevenJsonSerializationCodec.memoriesFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveCompiledPrompts(prompts: List<CompiledPromptArtifact>) {
+        val ctx = appContext() ?: return
+        val snapshot = prompts.toList()
+        enqueueDebouncedWrite(KEY_SAVED_PROMPTS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_PROMPTS_JSON, DevenJsonSerializationCodec.compiledPromptsToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedCompiledPrompts(defaults: List<CompiledPromptArtifact>): List<CompiledPromptArtifact> {
+        flushPendingWriteForKey(KEY_SAVED_PROMPTS_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_PROMPTS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else DevenJsonSerializationCodec.compiledPromptsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveWorkflowGraphNodes(nodes: List<ExecutableWorkflowNode>) {
+        val ctx = appContext() ?: return
+        val snapshot = nodes.toList()
+        enqueueDebouncedWrite(KEY_WORKFLOW_GRAPH_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_WORKFLOW_GRAPH_JSON, serializeWorkflowNodesToJson(snapshot))
+                .apply()
+        }
+    }
+
+    fun loadSavedWorkflowGraphNodes(defaults: List<ExecutableWorkflowNode>): List<ExecutableWorkflowNode> {
+        flushPendingWriteForKey(KEY_WORKFLOW_GRAPH_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_WORKFLOW_GRAPH_JSON, null) ?: return defaults
+        return deserializeWorkflowNodesFromJson(raw, defaults)
+    }
+
+    fun saveObservabilityEvents(events: List<StructuredObservabilityEvent>) {
+        val ctx = appContext() ?: return
+        runCatching {
+            val arr = JSONArray()
+            events.take(40).forEach { ev ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", ev.id)
+                        put("timestamp", ev.timestamp)
+                        put("correlationId", ev.correlationId)
+                        put("category", ev.category.name)
+                        put("projectId", ev.projectId)
+                        put("workflowOrPhaseId", ev.workflowOrPhaseId)
+                        put("agentOrAppId", ev.agentOrAppId)
+                        put("provider", ev.provider)
+                        put("operation", ev.operation)
+                        put("durationMs", ev.durationMs)
+                        put("executionOrigin", ev.executionOrigin)
+                        put("resultState", ev.resultState)
+                        put("confidencePercent", ev.confidencePercent)
+                        put("sanitizedDetail", sanitizeLogMessage(ev.sanitizedDetail))
+                    }
+                )
+            }
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_OBSERVABILITY_AUDIT_JSON, arr.toString())
+                .apply()
+        }
+    }
+
+    fun saveScopedAgentGrants(grants: List<ScopedAgentGrant>) {
+        val ctx = appContext() ?: return
+        runCatching {
+            val arr = JSONArray()
+            grants.forEach { g ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", g.id)
+                        put("projectId", g.projectId)
+                        put("channelId", g.channelId)
+                        put("agentName", g.agentName)
+                        put("scopedTokenPreview", sanitizeLogMessage(g.scopedTokenPreview))
+                        put("transportMode", g.transportMode)
+                        put("isRevoked", g.isRevoked)
+                        put("issuedAt", g.issuedAt)
+                    }
+                )
+            }
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("scoped_agent_grants_json", arr.toString())
+                .apply()
+        }
+    }
+
+    fun saveSpecialistProfiles(specialists: List<AiSpecialistProfile>) {
+        val ctx = appContext() ?: return
+        runCatching {
+            val arr = JSONArray()
+            specialists.forEach { s ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("role", s.role.name)
+                        put("assignedProviderId", s.assignedProviderId)
+                        put("assignedProviderName", s.assignedProviderName)
+                        put("assignedModelName", s.assignedModelName)
+                        put("executionMethod", s.executionMethod.name)
+                        put("permissionsScope", s.permissionsScope)
+                        put("isAvailable", s.isAvailable)
+                    }
+                )
+            }
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("specialist_profiles_json", arr.toString())
+                .apply()
+        }
+    }
+
+    fun saveChannels(channels: List<SharedChannel>) {
+        val ctx = appContext() ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_CHANNELS_JSON, DevenJsonSerializationCodec.channelsToJsonArray(channels).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedChannels(defaults: List<SharedChannel>): List<SharedChannel> {
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_CHANNELS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else DevenJsonSerializationCodec.channelsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveUserPreferences(prefs: UserAppPreferences) {
+        val ctx = appContext() ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PREF_DARK_THEME, prefs.isDarkTheme)
+                .putBoolean(KEY_PREF_PERSIAN, prefs.isPersian)
+                .putBoolean(KEY_PREF_PRO_MODE, prefs.isAdvancedProMode)
+                .putString(KEY_PREF_COMMAND_ROUTE, prefs.activeCommandRouteName)
+                .putString(KEY_PREF_ACTIVE_PROJECT, prefs.activeProjectId)
+                .putBoolean(KEY_PREF_ONBOARDING_DONE, prefs.hasCompletedOnboarding)
+                .putString(KEY_PREF_AI_STYLE, prefs.aiResponseStyleName)
+                .putBoolean(KEY_PREF_DEV_DIAGNOSTICS, prefs.isDeveloperDiagnosticsEnabled)
+                .putBoolean(KEY_PREF_A11Y_DISCLOSURE, prefs.accessibilityDisclosureAccepted)
+                .apply()
+        }
+    }
+
+    fun loadUserPreferences(): UserAppPreferences {
+        val ctx = appContext() ?: return UserAppPreferences()
+        return runCatching {
+            val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            UserAppPreferences(
+                isDarkTheme = sp.getBoolean(KEY_PREF_DARK_THEME, true),
+                isPersian = sp.getBoolean(KEY_PREF_PERSIAN, true),
+                isAdvancedProMode = sp.getBoolean(KEY_PREF_PRO_MODE, false),
+                activeCommandRouteName = sp.getString(KEY_PREF_COMMAND_ROUTE, "") ?: "",
+                activeProjectId = sp.getString(KEY_PREF_ACTIVE_PROJECT, "") ?: "",
+                hasCompletedOnboarding = sp.getBoolean(KEY_PREF_ONBOARDING_DONE, false),
+                aiResponseStyleName = sp.getString(KEY_PREF_AI_STYLE, AiResponseStyle.BALANCED.name)
+                    ?: AiResponseStyle.BALANCED.name,
+                isDeveloperDiagnosticsEnabled = sp.getBoolean(KEY_PREF_DEV_DIAGNOSTICS, false),
+                accessibilityDisclosureAccepted = sp.getBoolean(KEY_PREF_A11Y_DISCLOSURE, false)
+            )
+        }.getOrDefault(UserAppPreferences())
+    }
+
+    fun estimateLocalStorageStats(
+        state: MainUiState,
+        recordedSkillsCount: Int
+    ): LocalStorageStats {
+        val ctx = appContext()
+        val cacheBytes = runCatching {
+            ctx?.cacheDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        }.getOrDefault(0L)
+        return LocalStorageStats(
+            chatThreadsCount = state.chatThreads.size,
+            consoleMessagesCount = state.consoleMessages.size,
+            vaultNotesCount = state.obsidianNotes.size,
+            projectsCount = state.projects.size,
+            totalTasksCount = state.projects.sumOf { it.tasks.size },
+            recordedSkillsCount = recordedSkillsCount,
+            pendingWritesCount = pendingWriteCount(),
+            cacheSizeKb = ((cacheBytes + 1023L) / 1024L).toInt().coerceAtLeast(0)
+        )
+    }
+
+    fun clearTransientAppCache(): Int {
+        flushPendingWritesNow()
+        val ctx = appContext() ?: return 0
+        var deletedFiles = 0
+        runCatching {
+            ctx.cacheDir?.listFiles()?.forEach { entry ->
+                if (entry.deleteRecursively()) {
+                    deletedFiles++
+                }
+            }
+        }
+        return deletedFiles
+    }
+
+    fun saveRecordedSkills(skills: List<RecordedSkill>) {
+        val ctx = appContext() ?: return
+        val snapshot = skills.toList()
+        enqueueDebouncedWrite(KEY_SAVED_RECORDED_SKILLS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_RECORDED_SKILLS_JSON, recordedSkillsToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedRecordedSkills(defaults: List<RecordedSkill>): List<RecordedSkill> {
+        flushPendingWriteForKey(KEY_SAVED_RECORDED_SKILLS_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_RECORDED_SKILLS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else recordedSkillsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveConsoleMessages(
+        messages: List<ConsoleMessage>,
+        maxCount: Int = MAX_CONSOLE_MESSAGES
+    ) {
+        val ctx = appContext() ?: return
+        val snapshot = messages.toList()
+        enqueueDebouncedWrite(KEY_SAVED_CONSOLE_MESSAGES_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_CONSOLE_MESSAGES_JSON, consoleMessagesToJsonArray(snapshot, maxCount).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedConsoleMessages(defaults: List<ConsoleMessage>): List<ConsoleMessage> {
+        flushPendingWriteForKey(KEY_SAVED_CONSOLE_MESSAGES_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_CONSOLE_MESSAGES_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else consoleMessagesFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveChatThreads(
+        threads: List<ConsoleChatThread>,
+        maxThreads: Int = MAX_CHAT_THREADS
+    ) {
+        val ctx = appContext() ?: return
+        val snapshot = threads.toList()
+        enqueueDebouncedWrite(KEY_SAVED_CHAT_THREADS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_CHAT_THREADS_JSON, chatThreadsToJsonArray(snapshot, maxThreads).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedChatThreads(defaults: List<ConsoleChatThread>): List<ConsoleChatThread> {
+        flushPendingWriteForKey(KEY_SAVED_CHAT_THREADS_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_CHAT_THREADS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else chatThreadsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveSkillChains(chains: List<SkillChainWorkflow>) {
+        val ctx = appContext() ?: return
+        val snapshot = chains.toList()
+        enqueueDebouncedWrite(KEY_SAVED_SKILL_CHAINS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_SKILL_CHAINS_JSON, skillChainsToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedSkillChains(defaults: List<SkillChainWorkflow>): List<SkillChainWorkflow> {
+        flushPendingWriteForKey(KEY_SAVED_SKILL_CHAINS_JSON)
+        val ctx = appContext() ?: return defaults
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_SKILL_CHAINS_JSON, null) ?: return defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) defaults else skillChainsFromJsonArray(arr).ifEmpty { defaults }
+        }.getOrDefault(defaults)
+    }
+
+    fun saveRoundtableHistory(
+        sessions: List<RoundtableSavedSessionRecord>,
+        maxCount: Int = MAX_ROUNDTABLE_HISTORY
+    ) {
+        val ctx = appContext() ?: return
+        val snapshot = sessions.toList()
+        enqueueDebouncedWrite(KEY_SAVED_ROUNDTABLE_HISTORY_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_ROUNDTABLE_HISTORY_JSON, roundtableHistoryToJsonArray(snapshot, maxCount).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedRoundtableHistory(): List<RoundtableSavedSessionRecord> {
+        flushPendingWriteForKey(KEY_SAVED_ROUNDTABLE_HISTORY_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_ROUNDTABLE_HISTORY_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) emptyList() else roundtableHistoryFromJsonArray(arr)
+        }.getOrDefault(emptyList())
+    }
+
+    // ─── Wave 19: History Archive, Task Reminders & Display Density ──────────
+
+    fun saveHistoryArchive(entries: List<HistoryArchiveEntry>) {
+        val ctx = appContext() ?: return
+        val snapshot = entries.take(HistoryArchiveManager.MAX_ENTRIES)
+        enqueueDebouncedWrite(KEY_SAVED_HISTORY_ARCHIVE_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_HISTORY_ARCHIVE_JSON, HistoryArchiveManager.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedHistoryArchive(): List<HistoryArchiveEntry> {
+        flushPendingWriteForKey(KEY_SAVED_HISTORY_ARCHIVE_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_HISTORY_ARCHIVE_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) emptyList() else HistoryArchiveManager.fromJsonArray(arr)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTaskReminders(entries: List<TaskReminderEntry>) {
+        val ctx = appContext() ?: return
+        val snapshot = entries.toList()
+        enqueueDebouncedWrite(KEY_SAVED_TASK_REMINDERS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_TASK_REMINDERS_JSON, TaskReminderCodec.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSavedTaskReminders(): List<TaskReminderEntry> {
+        flushPendingWriteForKey(KEY_SAVED_TASK_REMINDERS_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_TASK_REMINDERS_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) emptyList() else TaskReminderCodec.fromJsonArray(arr)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDisplayDensityMode(mode: DisplayDensityMode) {
+        val ctx = appContext() ?: return
+        enqueueDebouncedWrite(KEY_PREF_DISPLAY_DENSITY) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PREF_DISPLAY_DENSITY, mode.name)
+                .apply()
+        }
+    }
+
+    fun loadDisplayDensityMode(): DisplayDensityMode {
+        flushPendingWriteForKey(KEY_PREF_DISPLAY_DENSITY)
+        val ctx = appContext() ?: return DisplayDensityMode.STANDARD
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PREF_DISPLAY_DENSITY, DisplayDensityMode.STANDARD.name)
+        return DisplayDensityMode.entries.firstOrNull { it.name == raw } ?: DisplayDensityMode.STANDARD
+    }
+
+    // ─── Wave 20: Focus Timer, Vault Versions, Priority Rules & Thread Folders ───
+
+    fun saveFocusSessionState(state: FocusSessionState) {
+        val ctx = appContext() ?: return
+        val snapshot = state.copy(isDialogOpen = false)
+        enqueueDebouncedWrite(KEY_SAVED_FOCUS_STATE_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_FOCUS_STATE_JSON, FocusTimerCodec.stateToJson(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadFocusSessionState(): FocusSessionState {
+        flushPendingWriteForKey(KEY_SAVED_FOCUS_STATE_JSON)
+        val ctx = appContext() ?: return FocusSessionState()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_FOCUS_STATE_JSON, null) ?: return FocusSessionState()
+        return runCatching { FocusTimerCodec.stateFromJson(JSONObject(raw)) }
+            .getOrDefault(FocusSessionState())
+    }
+
+    fun saveCompletedFocusHistory(records: List<CompletedFocusRecord>) {
+        val ctx = appContext() ?: return
+        val snapshot = records.toList()
+        enqueueDebouncedWrite(KEY_SAVED_FOCUS_HISTORY_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_FOCUS_HISTORY_JSON, FocusTimerCodec.historyToJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadCompletedFocusHistory(): List<CompletedFocusRecord> {
+        flushPendingWriteForKey(KEY_SAVED_FOCUS_HISTORY_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_FOCUS_HISTORY_JSON, null) ?: return emptyList()
+        return runCatching { FocusTimerCodec.historyFromJsonArray(JSONArray(raw)) }
+            .getOrDefault(emptyList())
+    }
+
+    fun saveVaultNoteVersions(versions: List<VaultNoteVersionSnapshot>) {
+        val ctx = appContext() ?: return
+        val snapshot = versions.toList()
+        enqueueDebouncedWrite(KEY_SAVED_VAULT_VERSIONS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_VAULT_VERSIONS_JSON, VaultVersionCodec.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadVaultNoteVersions(): List<VaultNoteVersionSnapshot> {
+        flushPendingWriteForKey(KEY_SAVED_VAULT_VERSIONS_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_VAULT_VERSIONS_JSON, null) ?: return emptyList()
+        return runCatching { VaultVersionCodec.fromJsonArray(JSONArray(raw)) }
+            .getOrDefault(emptyList())
+    }
+
+    fun saveWorkflowPriorityRules(rules: List<WorkflowPriorityRule>) {
+        val ctx = appContext() ?: return
+        val snapshot = rules.toList()
+        enqueueDebouncedWrite(KEY_SAVED_WORKFLOW_RULES_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_WORKFLOW_RULES_JSON, WorkflowRuleCodec.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadWorkflowPriorityRules(): List<WorkflowPriorityRule> {
+        flushPendingWriteForKey(KEY_SAVED_WORKFLOW_RULES_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_WORKFLOW_RULES_JSON, null) ?: return emptyList()
+        return runCatching { WorkflowRuleCodec.fromJsonArray(JSONArray(raw)) }
+            .getOrDefault(emptyList())
+    }
+
+    fun saveChatThreadFolders(folders: List<String>) {
+        val ctx = appContext() ?: return
+        val clean = folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        enqueueDebouncedWrite(KEY_SAVED_THREAD_FOLDERS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_THREAD_FOLDERS_JSON, JSONArray(clean).toString())
+                .apply()
+        }
+    }
+
+    fun loadChatThreadFolders(): List<String> {
+        flushPendingWriteForKey(KEY_SAVED_THREAD_FOLDERS_JSON)
+        val ctx = appContext() ?: return ChatThreadFolderHelper.DEFAULT_FOLDERS
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_THREAD_FOLDERS_JSON, null) ?: return ChatThreadFolderHelper.DEFAULT_FOLDERS
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val value = arr.optString(i).trim()
+                    if (value.isNotEmpty()) add(value)
+                }
+            }.distinct().ifEmpty { ChatThreadFolderHelper.DEFAULT_FOLDERS }
+        }.getOrDefault(ChatThreadFolderHelper.DEFAULT_FOLDERS)
+    }
+
+    // ─── Wave 21: AI Daily Briefing ───────────────────────────────────────────
+
+    fun saveDailyBriefing(result: DailyBriefingResult) {
+        val ctx = appContext() ?: return
+        enqueueDebouncedWrite(KEY_SAVED_DAILY_BRIEFING_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_DAILY_BRIEFING_JSON, DailyBriefingCodec.toJson(result).toString())
+                .apply()
+        }
+    }
+
+    fun loadDailyBriefing(): DailyBriefingResult? {
+        flushPendingWriteForKey(KEY_SAVED_DAILY_BRIEFING_JSON)
+        val ctx = appContext() ?: return null
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_DAILY_BRIEFING_JSON, null) ?: return null
+        return runCatching { DailyBriefingCodec.fromJson(JSONObject(raw)) }.getOrNull()
+    }
+
+    // ─── Wave 22: Safety Checkpoints & Custom Steroids Scenarios ──────────────
+
+    fun saveSafetyCheckpoints(items: List<SafetyCheckpointRecord>) {
+        val ctx = appContext() ?: return
+        val snapshot = items.toList()
+        enqueueDebouncedWrite(KEY_SAFETY_CHECKPOINTS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAFETY_CHECKPOINTS_JSON, SafetyCheckpointCodec.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadSafetyCheckpoints(): List<SafetyCheckpointRecord> {
+        flushPendingWriteForKey(KEY_SAFETY_CHECKPOINTS_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAFETY_CHECKPOINTS_JSON, null) ?: return emptyList()
+        return runCatching { SafetyCheckpointCodec.fromJsonArray(JSONArray(raw)) }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomSteroidsScenarios(items: List<SteroidsAppControlScenario>) {
+        val ctx = appContext() ?: return
+        val snapshot = items.toList()
+        enqueueDebouncedWrite(KEY_CUSTOM_STEROIDS_SCENARIOS_JSON) {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CUSTOM_STEROIDS_SCENARIOS_JSON, SteroidsScenarioCodec.toJsonArray(snapshot).toString())
+                .apply()
+        }
+    }
+
+    fun loadCustomSteroidsScenarios(): List<SteroidsAppControlScenario> {
+        flushPendingWriteForKey(KEY_CUSTOM_STEROIDS_SCENARIOS_JSON)
+        val ctx = appContext() ?: return emptyList()
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_STEROIDS_SCENARIOS_JSON, null) ?: return emptyList()
+        return runCatching { SteroidsScenarioCodec.fromJsonArray(JSONArray(raw)) }.getOrDefault(emptyList())
+    }
+
+    // ─── Backward-Compatible Codec Delegations ──────────────────────────────
+
+    fun sanitizeLogMessage(raw: String): String = DevenJsonSerializationCodec.sanitizeLogMessage(raw)
+
+    fun projectsToJsonArray(projects: List<WorkspaceProject>): JSONArray =
+        DevenJsonSerializationCodec.projectsToJsonArray(projects)
+
+    fun projectsFromJsonArray(arr: JSONArray): List<WorkspaceProject> =
+        DevenJsonSerializationCodec.projectsFromJsonArray(arr)
+
+    fun serializeWorkflowNodesToJson(nodes: List<ExecutableWorkflowNode>): String =
+        DevenJsonSerializationCodec.serializeWorkflowNodesToJson(nodes)
+
+    fun deserializeWorkflowNodesFromJson(
+        jsonStr: String,
+        fallback: List<ExecutableWorkflowNode>
+    ): List<ExecutableWorkflowNode> =
+        DevenJsonSerializationCodec.deserializeWorkflowNodesFromJson(jsonStr, fallback)
+
+    fun userPreferencesToJson(prefs: UserAppPreferences): JSONObject =
+        DevenJsonSerializationCodec.userPreferencesToJson(prefs)
+
+    fun userPreferencesFromJson(obj: JSONObject): UserAppPreferences =
+        DevenJsonSerializationCodec.userPreferencesFromJson(obj)
+
+    fun recordedSkillsToJsonArray(skills: List<RecordedSkill>): JSONArray =
+        DevenJsonSerializationCodec.recordedSkillsToJsonArray(skills)
+
+    fun recordedSkillsFromJsonArray(arr: JSONArray): List<RecordedSkill> =
+        DevenJsonSerializationCodec.recordedSkillsFromJsonArray(arr)
+
+    fun consoleMessagesToJsonArray(
+        messages: List<ConsoleMessage>,
+        maxCount: Int = MAX_CONSOLE_MESSAGES
+    ): JSONArray = DevenJsonSerializationCodec.consoleMessagesToJsonArray(messages, maxCount)
+
+    fun consoleMessagesFromJsonArray(arr: JSONArray): List<ConsoleMessage> =
+        DevenJsonSerializationCodec.consoleMessagesFromJsonArray(arr)
+
+    fun chatThreadsToJsonArray(
+        threads: List<ConsoleChatThread>,
+        maxThreads: Int = MAX_CHAT_THREADS
+    ): JSONArray = DevenJsonSerializationCodec.chatThreadsToJsonArray(threads, maxThreads)
+
+    fun chatThreadsFromJsonArray(arr: JSONArray): List<ConsoleChatThread> =
+        DevenJsonSerializationCodec.chatThreadsFromJsonArray(arr)
+
+    fun skillChainsToJsonArray(chains: List<SkillChainWorkflow>): JSONArray =
+        DevenJsonSerializationCodec.skillChainsToJsonArray(chains)
+
+    fun skillChainsFromJsonArray(arr: JSONArray): List<SkillChainWorkflow> =
+        DevenJsonSerializationCodec.skillChainsFromJsonArray(arr)
+
+    fun roundtableHistoryToJsonArray(
+        sessions: List<RoundtableSavedSessionRecord>,
+        maxCount: Int = MAX_ROUNDTABLE_HISTORY
+    ): JSONArray = DevenJsonSerializationCodec.roundtableHistoryToJsonArray(sessions, maxCount)
+
+    fun roundtableHistoryFromJsonArray(arr: JSONArray): List<RoundtableSavedSessionRecord> =
+        DevenJsonSerializationCodec.roundtableHistoryFromJsonArray(arr)
+
+    // ─── Backward-Compatible Prompt & Evaluation Delegations ────────────────
+
+    fun compileMultiAgentPrompt(
+        directive: String,
+        target: ExternalAgentTarget,
+        project: WorkspaceProject,
+        injectedMemories: List<KnowledgePack>,
+        connectedMcpServers: List<McpServerNode>,
+        isPersian: Boolean
+    ): CompiledPromptArtifact = DevenPromptAndEvaluationEngine.compileMultiAgentPrompt(
+        directive, target, project, injectedMemories, connectedMcpServers, isPersian
+    )
+
+    fun buildObsidianNoteFromPrompt(artifact: CompiledPromptArtifact): ObsidianVaultNote =
+        DevenPromptAndEvaluationEngine.buildObsidianNoteFromPrompt(artifact)
+
+    fun compileNotebookLmBundle(
+        project: WorkspaceProject,
+        memories: List<KnowledgePack>,
+        latestSynthesis: String,
+        prompts: List<CompiledPromptArtifact>,
+        notes: List<ObsidianVaultNote>,
+        isPersian: Boolean
+    ): NotebookLmSourceBundle = DevenPromptAndEvaluationEngine.compileNotebookLmBundle(
+        project, memories, latestSynthesis, prompts, notes, isPersian
+    )
+
+    fun exportObservabilityReportMarkdown(
+        events: List<StructuredObservabilityEvent>,
+        providers: List<AiProviderRegistryEntry>,
+        isPersian: Boolean
+    ): String = DevenPromptAndEvaluationEngine.exportObservabilityReportMarkdown(events, providers, isPersian)
+
+    fun computeRelevanceContextSelection(
+        memories: List<KnowledgePack>,
+        queryFilter: String,
+        tokenBudgetLimit: Int
+    ): ContextSelectionState = DevenPromptAndEvaluationEngine.computeRelevanceContextSelection(
+        memories, queryFilter, tokenBudgetLimit
+    )
+
+    fun buildNotebookLmHonestBundle(
+        projectId: String,
+        projectName: String,
+        memories: List<KnowledgePack>,
+        councilVerdict: String
+    ): HonestNotebookLmBundle = DevenPromptAndEvaluationEngine.buildNotebookLmHonestBundle(
+        projectId, projectName, memories, councilVerdict
+    )
+
+    fun evaluateEvn15PointAcceptanceMatrix(state: MainUiState): List<EvnAcceptanceCriterionItem> =
+        DevenPromptAndEvaluationEngine.evaluateEvn15PointAcceptanceMatrix(state)
+
+    fun buildExecutionCheckpointSnapshot(state: MainUiState): ExecutionCheckpointSnapshot =
+        DevenPromptAndEvaluationEngine.buildExecutionCheckpointSnapshot(state)
+
+    fun buildElevenSectionEngineeringPrompt(
+        state: MainUiState,
+        artifact: CompiledPromptArtifact,
+        refinementFocus: String,
+        nextVersionTag: String
+    ): String = DevenPromptAndEvaluationEngine.buildElevenSectionEngineeringPrompt(
+        state, artifact, refinementFocus, nextVersionTag
+    )
+
+    fun executeRealMcpToolRpc(
+        serverId: String,
+        server: McpServerNode?,
+        toolName: String,
+        samplePayload: String,
+        state: MainUiState
+    ): Pair<Int, String> = DevenPromptAndEvaluationEngine.executeRealMcpToolRpc(
+        serverId, server, toolName, samplePayload, state, appContext()
+    )
+
+    fun collectRealSubsystemDiagnostics(state: MainUiState): List<OsSubsystem> =
+        DevenPromptAndEvaluationEngine.collectRealSubsystemDiagnostics(state, appContext())
+
+    fun generateDynamicContextualCommandReply(
+        promptText: String,
+        activeProject: WorkspaceProject,
+        memories: List<KnowledgePack>,
+        installedApps: List<InstalledAiAppProfile>,
+        isPersian: Boolean
+    ): Triple<String, String, String> = DevenPromptAndEvaluationEngine.generateDynamicContextualCommandReply(
+        promptText, activeProject, memories, installedApps, isPersian
+    )
+
+    fun extractWikiLinksFromMarkdown(
+        markdown: String,
+        fallbackLinks: List<String> = listOf("[[DEVEN-Core-Architecture]]", "[[MCP-Conduit-Bridge]]")
+    ): List<String> = DevenPromptAndEvaluationEngine.extractWikiLinksFromMarkdown(markdown, fallbackLinks)
+
+    fun generateContextualChannelDeliberation(
+        channelId: String,
+        topic: String,
+        activeProject: WorkspaceProject,
+        memories: List<KnowledgePack>,
+        specialists: List<AiSpecialistProfile>,
+        isPersian: Boolean
+    ): List<ChannelMessage> = DevenPromptAndEvaluationEngine.generateContextualChannelDeliberation(
+        channelId, topic, activeProject, memories, specialists, isPersian
+    )
+}

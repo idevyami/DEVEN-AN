@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Strict allowlist: only non-sensitive workspace preferences are backed up.
+         deven_teach_mode_registry.xml, com.google.firebase.appcheck, com.google.firebase.auth,
+         and all other sharedprefs/files/databases are excluded by default. -->
+    <include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />
+</full-backup-content>
