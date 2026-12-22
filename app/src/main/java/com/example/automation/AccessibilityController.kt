@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.util.Log
 import com.example.NexusApplication
 import com.example.models.AppConnectionProtocol
 import com.example.models.CouncilExecutionMethod
@@ -24,7 +25,8 @@ object AccessibilityController {
 
     private fun appContext(): Context? = try {
         NexusApplication.instance.applicationContext
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.w("AccessibilityCtrl", "appContext unavailable: ${e.message}")
         null
     }
 
@@ -38,7 +40,8 @@ object AccessibilityController {
             ).orEmpty()
             enabledServices.contains(ctx.packageName) &&
                 enabledServices.contains(WorkflowAccessibilityService::class.java.simpleName)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to query accessibility setting", e)
             false
         }
     }
@@ -49,7 +52,8 @@ object AccessibilityController {
             val pm = ctx.packageManager
             pm.getLaunchIntentForPackage(packageName) != null ||
                 pm.getPackageInfo(packageName, 0) != null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Package lookup failed for $packageName: ${e.message}")
             false
         }
     }
@@ -60,7 +64,8 @@ object AccessibilityController {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to open Accessibility settings", e)
         }
     }
 
@@ -69,7 +74,8 @@ object AccessibilityController {
         try {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to copy text to clipboard", e)
         }
     }
 
@@ -79,7 +85,8 @@ object AccessibilityController {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val item = cm?.primaryClip?.getItemAt(0)
             item?.coerceToText(ctx)?.toString()?.trim().orEmpty()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to read text from clipboard", e)
             ""
         }
     }
@@ -114,7 +121,8 @@ object AccessibilityController {
                 } else {
                     "LAUNCHED_NATIVE_APP_CLIPBOARD_READY"
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("AccessibilityCtrl", "Failed to launch app ${profile.packageName}", e)
                 "LAUNCH_ERROR"
             }
         }
@@ -126,7 +134,8 @@ object AccessibilityController {
                 }
                 context.startActivity(webIntent)
                 "LAUNCHED_WEB_FALLBACK_CLIPBOARD_READY"
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("AccessibilityCtrl", "Web fallback launch failed for ${profile.name}", e)
                 "CLIPBOARD_STAGED_ONLY"
             }
         }
@@ -140,7 +149,8 @@ object AccessibilityController {
     ): String {
         val encoded = try {
             Uri.encode(promptText.take(600))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to encode deep link prompt for ${profile.id}", e)
             "prompt"
         }
         return when (profile.id) {
@@ -313,7 +323,8 @@ object AccessibilityController {
                     detailEn = "4-Tier adaptive dispatch to '${profile.name}' via [${signature.primaryInputSelector}] & [${signature.injectionStrategy.badge}]."
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "4-tier dispatch failed for ${profile.name}", e)
             statusBadge = "SAFE_CLIPBOARD_FALLBACK"
             detailFa = "پرامپت با ایمنی کامل در کلیپ‌بورد برای «${profile.name}» آماده شد."
             detailEn = "Prompt safely staged in clipboard for '${profile.name}'."
@@ -547,7 +558,8 @@ object AccessibilityController {
                     launchedAdjacent = true
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Split-screen launch failed for ${profile.name}", e)
         }
         return DirectAppInjectionLogEntry(
             id = "split_${System.currentTimeMillis()}_${profile.id}",
@@ -800,7 +812,8 @@ object AccessibilityController {
                 .edit()
                 .putString("sig_$appId", obj.toString())
                 .apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to persist teach signature for $appId", e)
         }
     }
 
@@ -826,7 +839,8 @@ object AccessibilityController {
                         selectorConfidence = 99,
                         teachModeVerified = true
                     )
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("AccessibilityCtrl", "Corrupt saved teach signature for ${profile.id}", e)
                     profile.copy(
                         isInstalledOnDevice = installed,
                         inputFieldSelector = registrySig.primaryInputSelector,

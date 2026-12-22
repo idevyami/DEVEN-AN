@@ -243,7 +243,8 @@ object DevenPersistenceManager {
 
     private fun appContext(): Context? = try {
         NexusApplication.instance.applicationContext
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.w("DevenPersistence", "appContext unavailable: ${e.message}")
         null
     }
 
@@ -335,7 +336,9 @@ object DevenPersistenceManager {
             val arr = JSONArray(raw)
             if (arr.length() == 0) return defaults
             DevenJsonSerializationCodec.obsidianNotesFromJsonArray(arr).ifEmpty { defaults }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenPersistence", "Failed to load obsidian notes", e)
+            onPersistenceError?.invoke("obsidian_notes_load")
             defaults
         }
     }
@@ -357,7 +360,9 @@ object DevenPersistenceManager {
                 }
             }
             snapshot.size
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenPersistence", "Failed to write obsidian vault files", e)
+            onPersistenceError?.invoke("obsidian_vault_write")
             snapshot.size
         }
     }
@@ -371,7 +376,9 @@ object DevenPersistenceManager {
                 .putInt(KEY_SYNC_COUNT, totalItems)
                 .putString(KEY_LAST_SYNC_TIME, nowStr)
                 .apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenPersistence", "Failed to record hybrid tier sync metadata", e)
+            onPersistenceError?.invoke("hybrid_sync_meta")
         }
         return nowStr
     }
@@ -388,7 +395,9 @@ object DevenPersistenceManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenPersistence", "Failed to launch system share chooser", e)
+            onPersistenceError?.invoke("share_chooser")
         }
     }
 

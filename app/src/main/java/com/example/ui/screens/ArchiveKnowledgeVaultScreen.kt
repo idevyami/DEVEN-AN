@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -196,11 +197,16 @@ fun ArchiveKnowledgeVaultScreen(viewModel: MainViewModel) {
                     }
                 }
                 ttsInstance = engine
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("ArchiveVaultTts", "Failed to initialize TextToSpeech engine", e)
                 ttsInstance = null
                 isTtsReady = false
                 ttsInitFailed = true
                 isSpeakingPodcast = false
+                viewModel.notifyBanner(
+                    if (isPersian) "موتور خوانش صوتی (TTS) روی این دستگاه در دسترس نیست."
+                    else "Text-to-Speech engine is unavailable on this device."
+                )
             }
             onDispose {
                 disposed = true
@@ -213,7 +219,8 @@ fun ArchiveKnowledgeVaultScreen(viewModel: MainViewModel) {
                 try {
                     engine?.stop()
                     engine?.shutdown()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("ArchiveVaultTts", "Failed to shut down TTS engine", e)
                 }
             }
         }
@@ -224,7 +231,8 @@ fun ArchiveKnowledgeVaultScreen(viewModel: MainViewModel) {
             if (event == Lifecycle.Event.ON_STOP && isSpeakingPodcast) {
                 try {
                     ttsInstance?.stop()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("ArchiveVaultTts", "Failed to stop TTS on lifecycle stop", e)
                 } finally {
                     isSpeakingPodcast = false
                 }

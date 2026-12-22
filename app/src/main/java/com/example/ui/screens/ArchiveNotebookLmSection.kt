@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -210,7 +211,8 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
                                 if (isSpeakingPodcast) {
                                     val stopFailed = try {
                                         ttsInstance?.stop() == TextToSpeech.ERROR
-                                    } catch (_: Exception) {
+                                    } catch (e: Exception) {
+                                        Log.w("ArchiveNlmTts", "Failed to stop TTS playback", e)
                                         true
                                     }
                                     onSpeakingPodcastChange(false)
@@ -257,7 +259,8 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
                                                 )
                                             }
                                         }
-                                    } catch (_: Exception) {
+                                    } catch (e: Exception) {
+                                        Log.w("ArchiveNlmTts", "Failed to start TTS podcast", e)
                                         VaultPodcastStartOutcome.SPEAK_FAILED
                                     }
 
@@ -334,7 +337,8 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
                                         if (isTtsReady && ttsInstance != null) {
                                             val rateFailed = try {
                                                 ttsInstance.setSpeechRate(speed) == TextToSpeech.ERROR
-                                            } catch (_: Exception) {
+                                            } catch (e: Exception) {
+                                                Log.w("ArchiveNlmTts", "Failed to set TTS speech rate", e)
                                                 true
                                             }
                                             if (rateFailed) {

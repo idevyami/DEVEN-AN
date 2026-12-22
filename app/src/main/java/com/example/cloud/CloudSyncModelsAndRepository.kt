@@ -257,7 +257,8 @@ object DevenGoogleAuthHelper {
         }
         val clientId = try {
             context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenCloudAuth", "default_web_client_id missing for silent sign-in", e)
             onUnauthenticated()
             return
         }
@@ -283,7 +284,8 @@ object DevenGoogleAuthHelper {
                 }
             } catch (_: NoCredentialException) {
                 onUnauthenticated()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("DevenCloudAuth", "Silent credential check failed", e)
                 onUnauthenticated()
             }
         }
@@ -299,7 +301,8 @@ object DevenGoogleAuthHelper {
     ) {
         val clientId = try {
             context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenCloudAuth", "default_web_client_id missing for interactive sign-in", e)
             onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
             return
         }

@@ -49,7 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.mcp.RealMcpHttpJsonRpcClient
+import com.example.mcp.UnifiedMcpGateway
 import com.example.models.McpServerNode
 import com.example.models.UnifiedLivePipelineState
 import com.example.models.VaultRagUiState
@@ -545,7 +545,7 @@ fun LiveMcpHttpDiscoveryCard(
     isPersian: Boolean
 ) {
     var sessionAuthHeader by rememberSaveable { mutableStateOf("") }
-    val isRemoteHttp = activeServer != null && RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(activeServer.endpoint)
+    val isRemoteHttp = activeServer != null && UnifiedMcpGateway.isRemoteHttpEndpoint(activeServer.endpoint)
 
     VoidemPanel(
         modifier = Modifier

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.util.Log
 import com.example.models.MainUiState
 import com.example.models.MobileAppControlMacro
 import com.example.models.ObsidianVaultNote
@@ -276,7 +277,9 @@ object SkillRecorderEngine {
                 }.apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                val launched = runCatching { context.startActivity(intent); true }
+                    .onFailure { Log.w("SkillRecorder", "Failed opening native surface $target", it) }
+                    .getOrDefault(false)
                 if (launched) {
                     "صفحه کنترل بومی اندروید ($target) با موفقیت باز شد." to
                         "Opened native Android control surface ($target)."
@@ -307,7 +310,9 @@ object SkillRecorderEngine {
                 if (resolvedPayload.isNotBlank()) {
                     copyToClipboard(context, "DEVEN Skill Payload", resolvedPayload)
                 }
-                val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                val launched = runCatching { context.startActivity(intent); true }
+                    .onFailure { Log.w("SkillRecorder", "Failed launching skill target intent $target", it) }
+                    .getOrDefault(false)
                 if (launched) {
                     val modeFa = if (isSplit) "دوپنجره‌ای (Split-Screen)" else "مستقیم"
                     val modeEn = if (isSplit) "Split-Screen Adjacent" else "Direct Intent"

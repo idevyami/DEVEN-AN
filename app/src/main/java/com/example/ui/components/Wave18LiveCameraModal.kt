@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -148,7 +149,9 @@ fun Wave18LiveCameraModal(
     DisposableEffect(hasCameraPermission, useFrontCamera, lifecycleOwner) {
         val mainExecutor = ContextCompat.getMainExecutor(context)
         val cameraProviderFuture = if (hasCameraPermission) {
-            runCatching { ProcessCameraProvider.getInstance(context) }.getOrNull()
+            runCatching { ProcessCameraProvider.getInstance(context) }
+                .onFailure { Log.w("Wave18Camera", "Failed to obtain ProcessCameraProvider instance", it) }
+                .getOrNull()
         } else null
 
         if (cameraProviderFuture != null) {
@@ -434,7 +437,9 @@ fun Wave18LiveCameraModal(
                                 executor,
                                 object : ImageCapture.OnImageCapturedCallback() {
                                     override fun onCaptureSuccess(image: ImageProxy) {
-                                        val bmp = runCatching { imageProxyToBitmap(image) }.getOrNull()
+                                        val bmp = runCatching { imageProxyToBitmap(image) }
+                                            .onFailure { Log.w("Wave18Camera", "Failed to decode ImageProxy frame to Bitmap", it) }
+                                            .getOrNull()
                                         image.close()
                                         isCapturing = false
                                         if (bmp != null) {

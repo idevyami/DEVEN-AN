@@ -1,6 +1,7 @@
 package com.example.automation
 
 import android.content.Context
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.NexusApplication
 import com.example.models.InstalledAiAppProfile
@@ -154,7 +155,8 @@ object TeachModeRegistry {
 
     private fun appContext(): Context? = try {
         NexusApplication.instance.applicationContext
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.w("TeachModeRegistry", "appContext unavailable: ${e.message}")
         null
     }
 
@@ -479,7 +481,8 @@ object TeachModeRegistry {
                 isUserCalibrated = true,
                 lastVerifiedTimestamp = obj.optString("verifiedAt", "User Calibrated")
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to load saved signature for ${base.appId}", e)
             base
         }
     }
@@ -513,7 +516,8 @@ object TeachModeRegistry {
                 .edit()
                 .putString("$KEY_PREFIX${signature.appId}", obj.toString())
                 .apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to save signature for ${signature.appId}", e)
         }
     }
 
@@ -524,7 +528,8 @@ object TeachModeRegistry {
                 .edit()
                 .remove("$KEY_PREFIX$appId")
                 .apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to reset signature for $appId", e)
         }
     }
 
@@ -556,7 +561,8 @@ object TeachModeRegistry {
                     put("stabilityWindowMs", signature.stabilityWindowMs)
                 })
             }.toString(2)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to export selector JSON", e)
             "{}"
         }
     }

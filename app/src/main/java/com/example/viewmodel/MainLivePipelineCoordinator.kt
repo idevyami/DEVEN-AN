@@ -697,7 +697,7 @@ internal class MainLivePipelineCoordinator(
         val snap = _uiState.value
         val isFa = snap.isPersian
         val server = snap.mcpServers.firstOrNull { it.id == serverId } ?: return
-        if (!RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(server.endpoint)) {
+        if (!UnifiedMcpGateway.isRemoteHttpEndpoint(server.endpoint)) {
             vm.notifyBanner(
                 if (isFa) {
                     "سرور «${server.name}» از نوع IPC داخلی است (${server.tools.size} ابزار محلی فعال). برای کشف زنده شبکه، یک آدرس http:// یا https:// ثبت کنید."

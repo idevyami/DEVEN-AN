@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.os.StatFs
+import android.util.Log
 import com.example.automation.AccessibilityController
 import com.example.automation.WorkflowAccessibilityService
 import com.example.models.AiProviderRegistryEntry
@@ -752,7 +753,8 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
         val resultDetailJson: JSONObject = try {
             val payloadObj = try {
                 JSONObject(samplePayload)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("DevenPromptEngine", "Malformed sample JSON payload for $toolName: ${e.message}")
                 JSONObject()
             }
 
@@ -937,7 +939,8 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                 if (bundleDir.exists()) {
                     bundleFileCount = bundleDir.listFiles()?.count { it.extension == "md" } ?: bundleFileCount
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("DevenPromptEngine", "Failed counting NotebookLM bundle files", e)
             }
         }
 

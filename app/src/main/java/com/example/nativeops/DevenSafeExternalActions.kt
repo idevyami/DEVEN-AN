@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import java.net.URI
 
@@ -26,7 +27,8 @@ object DevenSafeExternalActions {
             val scheme = parsed.scheme?.lowercase()
             val host = parsed.host
             (scheme == "https" || scheme == "http") && !host.isNullOrBlank()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenSafeActions", "Invalid web URL rejected: ${e.message}")
             false
         }
     }
@@ -46,7 +48,8 @@ object DevenSafeExternalActions {
                 "file", "content", "javascript", "data", "intent", "android-app" -> false
                 else -> scheme.matches(Regex("^[a-z][a-z0-9+.-]{1,31}$")) && trimmed.contains("://").or(scheme == "mailto" || scheme == "tel" || scheme == "geo")
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenSafeActions", "Invalid external URI rejected: ${e.message}")
             false
         }
     }

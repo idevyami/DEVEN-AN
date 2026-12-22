@@ -30,7 +30,7 @@ import com.example.models.SteroidsSubAgentWorker
 import com.example.models.SteroidsSwarmRelayReport
 import com.example.models.SteroidsWorkerStatus
 import com.example.models.UnifiedOmniSyncReport
-import com.example.mcp.RealMcpHttpJsonRpcClient
+import com.example.mcp.UnifiedMcpGateway
 import com.example.models.TaskPriority
 import com.example.nativeops.DevenCommandWidgetProvider
 import com.example.skills.SkillAppEventType
@@ -1425,7 +1425,7 @@ internal class MainSteroidsCoordinator(
 
                 // Trigger live HTTP discovery on any configured remote MCP servers
                 _uiState.value.mcpServers
-                    .filter { RealMcpHttpJsonRpcClient.isRemoteHttpEndpoint(it.endpoint) }
+                    .filter { UnifiedMcpGateway.isRemoteHttpEndpoint(it.endpoint) }
                     .take(1)
                     .forEach { remoteServer ->
                         vm.livePipelineCoordinator.discoverLiveMcpServerTools(remoteServer.id)

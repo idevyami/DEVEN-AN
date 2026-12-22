@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.util.Log
 import com.example.models.ChannelMessage
 import com.example.models.CompiledPromptArtifact
 import com.example.models.ConsoleChatThread
@@ -325,7 +326,8 @@ object DevenJsonSerializationCodec {
                 )
             }
             list
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("DevenJsonCodec", "Failed parsing persisted JSON array, using fallback", e)
             fallback
         }
     }

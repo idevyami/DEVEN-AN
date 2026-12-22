@@ -303,6 +303,9 @@ internal class MainSkillStudioCoordinator(
         if (context != null && !uid.isNullOrBlank()) {
             vm.vmScope.launch {
                 runCatching { DevenCloudSyncRepository(context).deleteRecordedSkill(skillId) }
+                    .onFailure {
+                        android.util.Log.w("DevenSkillStudio", "Failed deleting recorded skill $skillId from cloud", it)
+                    }
             }
         }
     }
@@ -633,7 +636,18 @@ internal class MainSkillStudioCoordinator(
             return
         }
         vm.vmScope.launch {
-            val repo = runCatching { DevenCloudSyncRepository(context) }.getOrNull() ?: return@launch
+            val repo = runCatching { DevenCloudSyncRepository(context) }.getOrElse { err ->
+                android.util.Log.w("DevenSkillStudio", "Cloud repository unavailable for pushing skill ${skill.id}", err)
+                com.example.core.DevenSystemEventBus.emit(
+                    type = com.example.core.DevenSystemEventType.SYNC_FAILED,
+                    severity = com.example.core.DevenEventSeverity.ERROR,
+                    source = "SkillStudioCloud",
+                    projectId = _uiState.value.activeProjectId,
+                    messageFa = "همگام‌سازی مهارت «${skill.titleFa}» ناموفق بود: مخزن ابری در دسترس نیست.",
+                    messageEn = "Skill sync failed for '${skill.titleEn}': cloud repository unavailable."
+                )
+                return@launch
+            }
             val res = repo.pushRecordedSkill(
                 skillId = skill.id,
                 slug = skill.slug,
