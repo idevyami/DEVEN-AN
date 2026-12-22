@@ -222,6 +222,12 @@ enum class EpistemicCertaintyLevel(
     ASSUMPTION("ASSUMPTION", "فرضیه (نیازمند بررسی)", "Unverified Assumption", 0.55f)
 }
 
+enum class ContextScope {
+    PROJECT,
+    GLOBAL,
+    PRIVATE
+}
+
 data class KnowledgePack(
     val id: String,
     val title: String,
@@ -232,7 +238,9 @@ data class KnowledgePack(
     val provenanceBadge: String = "ESTABLISHED_DECISION",
     val sourceOrigin: String = "DEVEN Core Spec",
     val isLockedDecision: Boolean = true,
-    val epistemicLevel: EpistemicCertaintyLevel = EpistemicCertaintyLevel.OBSERVED_FACT
+    val epistemicLevel: EpistemicCertaintyLevel = EpistemicCertaintyLevel.OBSERVED_FACT,
+    val projectId: String? = null,
+    val scope: ContextScope = ContextScope.PROJECT
 )
 
 data class OsSubsystem(

@@ -96,6 +96,7 @@ object DevenPersistenceManager {
     private const val KEY_CUSTOM_NOTES_JSON = "custom_obsidian_notes_json"
     private const val KEY_WORKFLOW_GRAPH_JSON = "saved_workflow_graph_nodes_json"
     private const val KEY_OBSERVABILITY_AUDIT_JSON = "saved_observability_events_json"
+    private const val KEY_SAVED_SYSTEM_EVENT_BUS_JSON = "saved_system_event_bus_json"
     private const val KEY_SAVED_PROJECTS_JSON = "saved_workspace_projects_json"
     private const val KEY_SAVED_MEMORIES_JSON = "saved_semantic_memories_json"
     private const val KEY_SAVED_PROMPTS_JSON = "saved_compiled_prompts_json"
@@ -1176,4 +1177,27 @@ object DevenPersistenceManager {
     ): List<ChannelMessage> = DevenPromptAndEvaluationEngine.generateContextualChannelDeliberation(
         channelId, topic, activeProject, memories, specialists, isPersian
     )
+
+    fun saveSystemEventsJson(rawJson: String) {
+        val ctx = appContext() ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_SYSTEM_EVENT_BUS_JSON, rawJson)
+                .apply()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed persisting system event bus snapshot", err)
+        }
+    }
+
+    fun loadSystemEventsJson(): String {
+        val ctx = appContext() ?: return ""
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_SAVED_SYSTEM_EVENT_BUS_JSON, "")
+                .orEmpty()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed loading system event bus snapshot", err)
+        }.getOrDefault("")
+    }
 }

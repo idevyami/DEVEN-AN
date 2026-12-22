@@ -59,7 +59,9 @@ data class ObsidianVaultNote(
     val syncTier: String,
     val updatedAt: String,
     val graphX: Float = 0.5f,
-    val graphY: Float = 0.5f
+    val graphY: Float = 0.5f,
+    val projectId: String? = null,
+    val scope: ContextScope = ContextScope.PROJECT
 )
 
 data class NotebookLmSourceBundle(

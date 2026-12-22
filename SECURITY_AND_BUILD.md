@@ -13,9 +13,9 @@ This document details the production security posture for Firebase / Google Clou
    - Release builds install `RecaptchaAppCheckProviderFactory` using the `recaptcha_site_key` string resource (or Play Integrity if switched for Play Store distribution).
 2. **Zero-Trust Firestore Security Rules (`/firestore.rules`)**:
    - Default-deny catch-all (`match /{document=**} { allow read, write: if false; }`).
-   - Strict owner-only access (`request.auth != null && request.auth.uid == userId`) for all private workspace collections (`workspaces/{userId}/...`).
-   - Explicit schema validation (`keys().hasOnly(...)`), immutable `ownerUid` verification on updates, type checks, and string length limits across every document type.
-   - Authenticated-only read + owner-verified write/delete on `public_skills/{skillId}`.
+   - Strict owner-only access (`request.auth != null && request.auth.uid == userId`) for all private workspace collections under `users/{userId}/...` (`workspace_snapshots`, `obsidian_notes`, `steroids_sessions`, `recorded_skills`, `chat_threads`, `projects`).
+   - Explicit schema validation (`keys().hasOnly(...)`), immutable `userId` (private collections) and `authorUid` (`shared_skills`) verification on updates, `createdAt` immutability, type checks, and string length limits across every document type.
+   - Authenticated-only read + author-verified update/delete (plus validated `+1` `installsCount` increment) on `shared_skills/{skillId}`.
 3. **Authentication Gate**:
    - Cloud sync requires Google Sign-In via Jetpack `CredentialManager` (`GetSignInWithGoogleOption`). Anonymous auth is not used.
 4. **No Private Secrets in Source Code**:
@@ -42,7 +42,9 @@ Because API key restrictions and backend App Check enforcement live in Google Cl
 3. **Deploy Verified Security Rules**:
    - Confirm `/firestore.rules` is deployed to the target Firestore database (`firebase deploy --only firestore:rules`) and never weakened to `if true`.
 4. **Release Signing**:
-   - Sign release artifacts using your private production keystore (never ship a release build signed with `debug.keystore`).
+   - The cloud template `app/build.gradle.kts` keeps `debug.keystore` (`androiddebugkey`) strictly for in-workspace preview builds. Before uploading to Google Play, export the project (ZIP or GitHub) and sign the release AAB externally with your private production upload keystore (stored outside Git) and enable Play App Signing.
+5. **MCP Transport Security**:
+   - `UnifiedMcpGateway` and `RealMcpHttpJsonRpcClient` enforce `HTTPS` by default; plain `HTTP` is permitted strictly for local loopback development (`localhost`, `127.0.0.1`, `::1`, `10.0.2.2`), and cross-origin/protocol-change redirects strip the `Authorization` header.
 
 ---
 

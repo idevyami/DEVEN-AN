@@ -87,13 +87,13 @@ class DevenWave34StabilizationAndFoundationTest {
                 SharedChannel("ch_d", "dastivo-sales", "DASTIVO channel", "ROUND_ROBIN", listOf("Analyst"), emptyList(), projectId = dastivo.id)
             ),
             memories = listOf(
-                KnowledgePack("m_astro", "ASTRO caching", "Use Room cache for ASTRO telemetry", "Architecture", "120", 0.9f, sourceOrigin = "ASTRO Spec", isLockedDecision = true),
-                KnowledgePack("m_dastivo", "DASTIVO tax", "VAT rules for DASTIVO invoices", "Finance", "90", 0.8f, sourceOrigin = "DASTIVO Spec", isLockedDecision = false),
-                KnowledgePack("m_shared", "Kotlin style", "Use immutable state classes", "General", "60", 0.7f, sourceOrigin = "Core Standards", isLockedDecision = true)
+                KnowledgePack("m_astro", "ASTRO caching", "Use Room cache for ASTRO telemetry", "Architecture", "120", 0.9f, sourceOrigin = "ASTRO Spec", isLockedDecision = true, projectId = astro.id, scope = com.example.models.ContextScope.PROJECT),
+                KnowledgePack("m_dastivo", "DASTIVO tax", "VAT rules for DASTIVO invoices", "Finance", "90", 0.8f, sourceOrigin = "DASTIVO Spec", isLockedDecision = false, projectId = dastivo.id, scope = com.example.models.ContextScope.PROJECT),
+                KnowledgePack("m_shared", "Kotlin style", "Use immutable state classes", "General", "60", 0.7f, sourceOrigin = "Core Standards", isLockedDecision = true, scope = com.example.models.ContextScope.GLOBAL)
             ),
             obsidianNotes = listOf(
-                ObsidianVaultNote("n_a", "ASTRO Notes", "Projects/ASTRO", listOf("astro"), emptyList(), "", "body", "local", "now"),
-                ObsidianVaultNote("n_d", "DASTIVO Notes", "Projects/DASTIVO", listOf("dastivo"), emptyList(), "", "body", "local", "now")
+                ObsidianVaultNote("n_a", "ASTRO Notes", "Projects/ASTRO", listOf("astro"), emptyList(), "", "body", "local", "now", projectId = astro.id, scope = com.example.models.ContextScope.PROJECT),
+                ObsidianVaultNote("n_d", "DASTIVO Notes", "Projects/DASTIVO", listOf("dastivo"), emptyList(), "", "body", "local", "now", projectId = dastivo.id, scope = com.example.models.ContextScope.PROJECT)
             )
         )
 

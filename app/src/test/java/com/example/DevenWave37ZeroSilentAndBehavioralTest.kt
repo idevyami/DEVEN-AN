@@ -95,7 +95,9 @@ class DevenWave37ZeroSilentAndBehavioralTest {
             tokenSize = "120 tok",
             importanceScore = 0.95f,
             sourceOrigin = "ASTRO Architecture",
-            isLockedDecision = true
+            isLockedDecision = true,
+            projectId = astro.id,
+            scope = com.example.models.ContextScope.PROJECT
         )
         val dastivoMemory = KnowledgePack(
             id = "m_dastivo",
@@ -105,7 +107,9 @@ class DevenWave37ZeroSilentAndBehavioralTest {
             tokenSize = "110 tok",
             importanceScore = 0.92f,
             sourceOrigin = "DASTIVO Billing Spec",
-            isLockedDecision = true
+            isLockedDecision = true,
+            projectId = dastivo.id,
+            scope = com.example.models.ContextScope.PROJECT
         )
 
         vm._uiState.value = vm._uiState.value.copy(

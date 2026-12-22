@@ -1,12 +1,12 @@
 package com.example.core
 
 import androidx.compose.runtime.Immutable
+import com.example.models.ContextScope
 import com.example.models.KnowledgePack
 import com.example.models.MainUiState
 import com.example.models.ObsidianVaultNote
 import com.example.models.ProjectTask
 import com.example.models.SharedChannel
-import com.example.models.WorkspaceProject
 
 @Immutable
 data class ProjectContextSnapshot(
@@ -19,14 +19,25 @@ data class ProjectContextSnapshot(
     val relatedMemories: List<KnowledgePack>,
     val relatedVaultNotes: List<ObsidianVaultNote>,
     val scopedChannels: List<SharedChannel>,
-    val excludedForeignItemsCount: Int
+    val excludedForeignItemsCount: Int,
+    val excludedUnownedItemsCount: Int = 0,
+    val excludedPrivateItemsCount: Int = 0
 )
 
 /**
- * Single isolation boundary ensuring Console, Council, Forge, and Archive retrieve
- * strictly project-scoped memory, tasks, channels, and notes with zero cross-project leakage.
+ * Single strict isolation boundary ensuring Console, Council, Forge, and Archive retrieve
+ * only explicitly project-owned (`scope == PROJECT && projectId == active`) or intentionally
+ * shared (`scope == GLOBAL`) memory and notes. Unowned (`projectId == null`) and `PRIVATE`
+ * items never leak into project AI context.
  */
 object ProjectContextEngine {
+
+    private enum class OwnershipDecision {
+        INCLUDE,
+        EXCLUDE_FOREIGN,
+        EXCLUDE_UNOWNED,
+        EXCLUDE_PRIVATE
+    }
 
     fun buildSnapshot(
         state: MainUiState,
@@ -34,28 +45,29 @@ object ProjectContextEngine {
         emitEvent: Boolean = false
     ): ProjectContextSnapshot? {
         val project = state.projects.firstOrNull { it.id == projectId } ?: return null
-        val otherProjects = state.projects.filter { it.id != project.id }
 
         val scopedChannels = state.channels.filter { it.projectId == project.id }
-        val foreignChannelsCount = state.channels.size - scopedChannels.size
+        var foreignItemsCount = state.channels.size - scopedChannels.size
+        var unownedItemsCount = 0
+        var privateItemsCount = 0
 
         val scopedMemories = mutableListOf<KnowledgePack>()
-        var foreignMemoriesCount = 0
         for (pack in state.memories) {
-            if (isOwnedByOtherProject(pack, project, otherProjects)) {
-                foreignMemoriesCount++
-            } else {
-                scopedMemories.add(pack)
+            when (evaluateOwnership(pack.projectId, pack.scope, project.id)) {
+                OwnershipDecision.INCLUDE -> scopedMemories.add(pack)
+                OwnershipDecision.EXCLUDE_FOREIGN -> foreignItemsCount++
+                OwnershipDecision.EXCLUDE_UNOWNED -> unownedItemsCount++
+                OwnershipDecision.EXCLUDE_PRIVATE -> privateItemsCount++
             }
         }
 
         val scopedNotes = mutableListOf<ObsidianVaultNote>()
-        var foreignNotesCount = 0
         for (note in state.obsidianNotes) {
-            if (isOwnedByOtherProject(note, project, otherProjects)) {
-                foreignNotesCount++
-            } else {
-                scopedNotes.add(note)
+            when (evaluateOwnership(note.projectId, note.scope, project.id)) {
+                OwnershipDecision.INCLUDE -> scopedNotes.add(note)
+                OwnershipDecision.EXCLUDE_FOREIGN -> foreignItemsCount++
+                OwnershipDecision.EXCLUDE_UNOWNED -> unownedItemsCount++
+                OwnershipDecision.EXCLUDE_PRIVATE -> privateItemsCount++
             }
         }
 
@@ -72,7 +84,9 @@ object ProjectContextEngine {
             relatedMemories = scopedMemories,
             relatedVaultNotes = scopedNotes,
             scopedChannels = scopedChannels,
-            excludedForeignItemsCount = foreignChannelsCount + foreignMemoriesCount + foreignNotesCount
+            excludedForeignItemsCount = foreignItemsCount,
+            excludedUnownedItemsCount = unownedItemsCount,
+            excludedPrivateItemsCount = privateItemsCount
         )
 
         if (emitEvent) {
@@ -80,40 +94,29 @@ object ProjectContextEngine {
                 type = DevenSystemEventType.CONTEXT_SCOPED,
                 source = "ProjectContextEngine",
                 projectId = project.id,
-                messageFa = "زمینه ایزوله پروژه «${project.name}» بازسازی شد (${snapshot.excludedForeignItemsCount} مورد خارجی فیلتر شد).",
-                messageEn = "Scoped context built for '${project.name}' (${snapshot.excludedForeignItemsCount} foreign items excluded)."
+                messageFa = "زمینه ایزوله پروژه «${project.name}» بازسازی شد (${snapshot.excludedForeignItemsCount} خارجی، ${snapshot.excludedUnownedItemsCount} بی‌مالک، ${snapshot.excludedPrivateItemsCount} خصوصی حذف شد).",
+                messageEn = "Scoped context built for '${project.name}' (excluded ${snapshot.excludedForeignItemsCount} foreign, ${snapshot.excludedUnownedItemsCount} unowned, ${snapshot.excludedPrivateItemsCount} private)."
             )
         }
         return snapshot
     }
 
-    private fun isOwnedByOtherProject(
-        pack: KnowledgePack,
-        activeProject: WorkspaceProject,
-        otherProjects: List<WorkspaceProject>
-    ): Boolean {
-        val haystack = "${pack.sourceOrigin} ${pack.category} ${pack.title} ${pack.summary}"
-        if (matchesProjectToken(haystack, activeProject)) return false
-        return otherProjects.any { other -> matchesProjectToken(haystack, other) }
-    }
-
-    private fun isOwnedByOtherProject(
-        note: ObsidianVaultNote,
-        activeProject: WorkspaceProject,
-        otherProjects: List<WorkspaceProject>
-    ): Boolean {
-        val haystack = "${note.folder} ${note.tags.joinToString(" ")} ${note.title}"
-        if (matchesProjectToken(haystack, activeProject)) return false
-        return otherProjects.any { other -> matchesProjectToken(haystack, other) }
-    }
-
-    private fun matchesProjectToken(haystack: String, project: WorkspaceProject): Boolean {
-        if (project.id.isNotBlank() && haystack.contains(project.id, ignoreCase = true)) {
-            return true
+    private fun evaluateOwnership(
+        itemProjectId: String?,
+        scope: ContextScope,
+        activeProjectId: String
+    ): OwnershipDecision {
+        return when (scope) {
+            ContextScope.GLOBAL -> OwnershipDecision.INCLUDE
+            ContextScope.PRIVATE -> OwnershipDecision.EXCLUDE_PRIVATE
+            ContextScope.PROJECT -> {
+                val cleanOwner = itemProjectId?.trim().orEmpty()
+                when {
+                    cleanOwner.isEmpty() -> OwnershipDecision.EXCLUDE_UNOWNED
+                    cleanOwner == activeProjectId -> OwnershipDecision.INCLUDE
+                    else -> OwnershipDecision.EXCLUDE_FOREIGN
+                }
+            }
         }
-        val cleanName = project.name.trim()
-        if (cleanName.length < 3) return false
-        val escaped = Regex.escape(cleanName)
-        return Regex("(?i)(^|[^\\p{L}\\p{N}])$escaped([^\\p{L}\\p{N}]|$)").containsMatchIn(haystack)
     }
 }

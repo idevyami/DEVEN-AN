@@ -610,14 +610,16 @@ checkpoint: "Human Approval Gate"
         )
 
         val initialMemories = listOf(
-            KnowledgePack("mem_1", "شورای ۹ اپ هوش مصنوعی و اتوماسیون Accessibility", "کنترل خودکار و هیبریدی اپ‌های ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen در چرخه ۷ مرحله‌ای شورا.", "MULTI-APP COUNCIL", "3.4K tokens", 0.99f),
-            KnowledgePack("mem_2", "سیستم TeachModeRegistry و تشخیص پایداری پاسخ", "آموزش تعاملی فیلد ورودی، دکمه ارسال و باکس پاسخ برای هر اپ همراه با پایش Stability Window.", "A11Y AUTOMATION", "2.9K tokens", 0.98f),
-            KnowledgePack("mem_3", "استاندارد استودیوی پرامپت و MCP Bridge", "تزریق خودکار گره‌های حافظه و اسکیمای ابزارهای MCP به پرامپت‌های Claude Code، Cursor و Windsurf.", "FORGE & MCP", "3.1K tokens", 0.97f),
-            KnowledgePack("mem_4", "اکوسیستم Obsidian + NotebookLM", "ذخیره‌سازی یادداشت‌ها با YAML Frontmatter و [[WikiLinks]] به همراه بسته‌های مرجع آماده پادکست NotebookLM.", "VAULT & NLM", "3.8K tokens", 0.96f)
+            KnowledgePack("mem_1", "شورای ۹ اپ هوش مصنوعی و اتوماسیون Accessibility", "کنترل خودکار و هیبریدی اپ‌های ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen در چرخه ۷ مرحله‌ای شورا.", "MULTI-APP COUNCIL", "3.4K tokens", 0.99f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
+            KnowledgePack("mem_2", "سیستم TeachModeRegistry و تشخیص پایداری پاسخ", "آموزش تعاملی فیلد ورودی، دکمه ارسال و باکس پاسخ برای هر اپ همراه با پایش Stability Window.", "A11Y AUTOMATION", "2.9K tokens", 0.98f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
+            KnowledgePack("mem_3", "استاندارد استودیوی پرامپت و MCP Bridge", "تزریق خودکار گره‌های حافظه و اسکیمای ابزارهای MCP به پرامپت‌های Claude Code، Cursor و Windsurf.", "FORGE & MCP", "3.1K tokens", 0.97f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
+            KnowledgePack("mem_4", "اکوسیستم Obsidian + NotebookLM", "ذخیره‌سازی یادداشت‌ها با YAML Frontmatter و [[WikiLinks]] به همراه بسته‌های مرجع آماده پادکست NotebookLM.", "VAULT & NLM", "3.8K tokens", 0.96f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT)
         )
 
         val initialMcp = createInitialMcpServers()
-        val initialNotes = createInitialObsidianNotes()
+        val initialNotes = createInitialObsidianNotes().map {
+            it.copy(projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT)
+        }
 
         val initialPrompt = DevenPersistenceManager.compileMultiAgentPrompt(
             directive = "هماهنگی شورای ۷ مرحله‌ای بین ۹ اپ هوش مصنوعی گوشی با سرویس دسترسی‌پذیری اندروید و ثبت در خزانه Obsidian/NotebookLM",

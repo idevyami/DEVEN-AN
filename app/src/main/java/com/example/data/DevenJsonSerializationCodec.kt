@@ -5,6 +5,7 @@ import com.example.models.ChannelMessage
 import com.example.models.CompiledPromptArtifact
 import com.example.models.ConsoleChatThread
 import com.example.models.ConsoleMessage
+import com.example.models.ContextScope
 import com.example.models.EpistemicCertaintyLevel
 import com.example.models.ExecutableWorkflowNode
 import com.example.models.ExternalAgentTarget
@@ -71,6 +72,8 @@ object DevenJsonSerializationCodec {
                     put("updatedAt", n.updatedAt)
                     put("graphX", n.graphX.toDouble())
                     put("graphY", n.graphY.toDouble())
+                    if (n.projectId != null) put("projectId", n.projectId)
+                    put("scope", n.scope.name)
                 }
             )
         }
@@ -103,7 +106,10 @@ object DevenJsonSerializationCodec {
                     syncTier = obj.optString("tier", "TIER 1+2+3 SYNCED"),
                     updatedAt = obj.optString("updatedAt", "2026-11-01"),
                     graphX = obj.optDouble("graphX", 0.35 + (i % 4) * 0.14).toFloat(),
-                    graphY = obj.optDouble("graphY", 0.30 + (i % 3) * 0.18).toFloat()
+                    graphY = obj.optDouble("graphY", 0.30 + (i % 3) * 0.18).toFloat(),
+                    projectId = obj.optString("projectId", "").takeIf { it.isNotBlank() },
+                    scope = ContextScope.entries.firstOrNull { it.name == obj.optString("scope", "") }
+                        ?: ContextScope.PROJECT
                 )
             )
         }
@@ -194,6 +200,8 @@ object DevenJsonSerializationCodec {
                     put("sourceOrigin", m.sourceOrigin)
                     put("isLockedDecision", m.isLockedDecision)
                     put("epistemicLevel", m.epistemicLevel.name)
+                    if (m.projectId != null) put("projectId", m.projectId)
+                    put("scope", m.scope.name)
                 }
             )
         }
@@ -218,7 +226,10 @@ object DevenJsonSerializationCodec {
                     provenanceBadge = obj.optString("provenanceBadge", "ESTABLISHED_DECISION"),
                     sourceOrigin = obj.optString("sourceOrigin", "Project Vault"),
                     isLockedDecision = obj.optBoolean("isLockedDecision", true),
-                    epistemicLevel = ep
+                    epistemicLevel = ep,
+                    projectId = obj.optString("projectId", "").takeIf { it.isNotBlank() },
+                    scope = ContextScope.entries.firstOrNull { it.name == obj.optString("scope", "") }
+                        ?: ContextScope.PROJECT
                 )
             )
         }

@@ -484,13 +484,16 @@ internal fun MainConsoleAndProjectsCoordinator.addMemoryPack(
 ) {
     if (title.isBlank() || summary.isBlank()) return
     val estTok = ((summary.trim().length / 3.5).toInt() + 180).coerceAtLeast(220)
+    val activeProjectId = _uiState.value.activeProjectId.takeIf { it.isNotBlank() }
     val pack = KnowledgePack(
         id = "mem_${System.currentTimeMillis()}",
         title = title.trim(),
         summary = summary.trim(),
         category = category.ifBlank { "ARCHITECTURE" },
         tokenSize = "${String.format(Locale.US, "%.1f", estTok / 1000.0)}K tokens",
-        importanceScore = 0.95f
+        importanceScore = 0.95f,
+        projectId = activeProjectId,
+        scope = com.example.models.ContextScope.PROJECT
     )
     _uiState.update { state ->
         val updatedMemories = listOf(pack) + state.memories

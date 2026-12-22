@@ -735,7 +735,10 @@ internal class MainCouncilAndVaultCoordinator(
     fun exportPromptToObsidianVault(promptId: String) {
         val state = _uiState.value
         val artifact = state.compiledPrompts.firstOrNull { it.id == promptId } ?: return
-        val newNote = DevenPersistenceManager.buildObsidianNoteFromPrompt(artifact)
+        val newNote = DevenPersistenceManager.buildObsidianNoteFromPrompt(artifact).copy(
+            projectId = state.activeProjectId.takeIf { it.isNotBlank() },
+            scope = com.example.models.ContextScope.PROJECT
+        )
         val updatedNotes = listOf(newNote) + state.obsidianNotes
         DevenPersistenceManager.writeObsidianVaultFiles(updatedNotes)
 

@@ -44,8 +44,8 @@ class DevenWave35UnificationTest {
             activeProjectId = astro.id,
             projects = listOf(astro, dastivo),
             memories = listOf(
-                KnowledgePack("m_astro", "ASTRO Cache", "Use Room for ASTRO orbits", "Arch", "100", 0.9f, sourceOrigin = "ASTRO Spec"),
-                KnowledgePack("m_dastivo", "DASTIVO Billing", "Invoice tax logic for DASTIVO", "Finance", "90", 0.8f, sourceOrigin = "DASTIVO Spec")
+                KnowledgePack("m_astro", "ASTRO Cache", "Use Room for ASTRO orbits", "Arch", "100", 0.9f, sourceOrigin = "ASTRO Spec", projectId = astro.id, scope = com.example.models.ContextScope.PROJECT),
+                KnowledgePack("m_dastivo", "DASTIVO Billing", "Invoice tax logic for DASTIVO", "Finance", "90", 0.8f, sourceOrigin = "DASTIVO Spec", projectId = dastivo.id, scope = com.example.models.ContextScope.PROJECT)
             ),
             selectedContextMemoryIds = listOf("m_astro", "m_dastivo")
         )
