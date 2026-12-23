@@ -1,6 +1,14 @@
 package com.example.artemis
 
 import android.content.Context
+import com.example.core.AgentLifecycleState
+import com.example.core.DevenEventSeverity
+import com.example.core.DevenSystemEventBus
+import com.example.core.DevenSystemEventType
+import com.example.core.UnifiedAgentRuntime
+import com.example.core.UnifiedApprovalEngine
+import com.example.core.UnifiedApprovalStatus
+import com.example.data.DevenPersistenceManager
 import com.example.skills.RecordedSkill
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -34,7 +42,8 @@ class ArtemisAgentEngine(
     private val contextProvider: () -> Context? = { null },
     private val onAutoPromoteSkill: (RecordedSkill) -> Unit = {},
     private val onStatusBanner: (String) -> Unit = {},
-    private val postActionDelayMsProvider: () -> Long = { 850L }
+    private val postActionDelayMsProvider: () -> Long = { 850L },
+    private val projectIdProvider: () -> String? = { null }
 ) {
     private val timeFormat = DevenDateFormats.time
 
@@ -49,6 +58,7 @@ class ArtemisAgentEngine(
     private val isPausedFlow = MutableStateFlow(false)
     private var activeJob: Job? = null
     private var pendingApprovalDeferred: CompletableDeferred<ArtemisApprovalDecision>? = null
+    private var activeApprovalTicketId: String? = null
     private var lastRejectionFeedback: String = ""
 
     init {
@@ -119,7 +129,14 @@ class ArtemisAgentEngine(
         isPausedFlow.value = false
         lastRejectionFeedback = ""
 
+        val previousSessionId = _state.value.sessionId
+        if (previousSessionId.isNotBlank()) {
+            UnifiedApprovalEngine.expireSessionTickets(previousSessionId)
+        }
+        activeApprovalTicketId = null
+
         val sessionId = "artemis_${System.currentTimeMillis()}"
+        val activeProjectId = projectIdProvider()
         val startedStamp = timeFormat.format(Date())
         val boundedMaxSteps = maxSteps.coerceIn(1, 25)
 
@@ -144,6 +161,12 @@ class ArtemisAgentEngine(
                 completedAt = ""
             )
         }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.RUNNING,
+            projectId = activeProjectId,
+            correlationId = sessionId
+        )
 
         val planner = plannerProvider()
         val ctx = contextProvider()
@@ -239,12 +262,41 @@ class ArtemisAgentEngine(
                         )
                         val deferred = CompletableDeferred<ArtemisApprovalDecision>()
                         pendingApprovalDeferred = deferred
+                        val ticket = UnifiedApprovalEngine.openTicket(
+                            correlationId = sessionId,
+                            agentId = "artemis",
+                            sessionId = sessionId,
+                            stepId = "step_$stepNum",
+                            projectId = activeProjectId,
+                            summaryFa = "اقدام حساس آرتمیس: ${plan.actionType.titleFa}",
+                            summaryEn = "Sensitive Artemis action: ${plan.actionType.titleEn}",
+                            reasonFa = riskAssessment.reasonFa,
+                            reasonEn = riskAssessment.reasonEn
+                        )
+                        activeApprovalTicketId = ticket.approvalId
                         _state.update {
                             it.copy(
                                 phase = ArtemisSessionPhase.AWAITING_APPROVAL,
                                 pendingApproval = pending
                             )
                         }
+                        UnifiedAgentRuntime.transitionLifecycle(
+                            agentId = "artemis",
+                            nextState = AgentLifecycleState.AWAITING_APPROVAL,
+                            projectId = activeProjectId,
+                            correlationId = sessionId
+                        )
+                        DevenSystemEventBus.emit(
+                            type = DevenSystemEventType.APPROVAL_REQUIRED,
+                            source = "ArtemisAgentEngine",
+                            projectId = activeProjectId,
+                            messageFa = "آرتمیس در گام $stepNum برای اقدام حساس (${plan.actionType.titleFa}) متوقف شد.",
+                            messageEn = "Artemis paused on step $stepNum for sensitive action (${plan.actionType.titleEn}).",
+                            severity = DevenEventSeverity.WARNING,
+                            correlationId = sessionId,
+                            taskId = "step_$stepNum",
+                            agentId = "artemis"
+                        )
                         ArtemisNotificationBridge.showSensitiveApprovalNotification(
                             context = ctx,
                             pending = pending,
@@ -260,6 +312,18 @@ class ArtemisAgentEngine(
 
                         val decision = deferred.await()
                         pendingApprovalDeferred = null
+                        val ticketDecision = when (decision) {
+                            ArtemisApprovalDecision.APPROVE_ONCE -> UnifiedApprovalStatus.APPROVED_ONCE
+                            ArtemisApprovalDecision.REJECT_AND_REPLAN -> UnifiedApprovalStatus.REJECTED
+                            ArtemisApprovalDecision.ABORT_MISSION -> UnifiedApprovalStatus.EXPIRED
+                        }
+                        UnifiedApprovalEngine.resolveTicket(
+                            approvalId = ticket.approvalId,
+                            decision = ticketDecision,
+                            expectedSessionId = sessionId,
+                            expectedStepId = "step_$stepNum"
+                        )
+                        activeApprovalTicketId = null
                         _state.update { it.copy(pendingApproval = null) }
 
                         when (decision) {
@@ -308,22 +372,91 @@ class ArtemisAgentEngine(
                         }
                     }
 
-                    // 4. ACT
+                    // 4. ACT (Re-observe and re-verify target after any human approval pause)
                     waitIfPaused()
+                    var executionObservation = observation
+                    var executionPlan = plan
+                    if (riskAssessment.riskLevel == ArtemisRiskLevel.SENSITIVE) {
+                        val freshObservation = controller.observeCurrentScreen(
+                            includeScreenshot = (plan.targetElementId == null)
+                        )
+                        val verification = ArtemisTargetVerifier.verifyAfterApproval(
+                            plan = plan,
+                            approvedObservation = observation,
+                            freshObservation = freshObservation
+                        )
+                        if (!verification.isValid) {
+                            val latency = (System.currentTimeMillis() - stepStartMs).coerceAtLeast(1L)
+                            val targetSummary = resolveTargetLabel(plan, observation)
+                            val isSensitiveInput = ArtemisSecretRedactor.containsSensitiveSecret(plan.inputText) ||
+                                ArtemisSecretRedactor.isLikelyOtpOnly(plan.inputText) ||
+                                observation.elements.any { it.isPassword }
+                            val driftRecord = ArtemisStepRecord(
+                                stepNumber = stepNum,
+                                timestamp = timeFormat.format(Date()),
+                                activePackage = freshObservation.packageName.ifBlank { observation.packageName },
+                                observedElementsCount = freshObservation.elements.size,
+                                hadScreenshot = freshObservation.hasVisualScreenshot,
+                                thought = plan.thought,
+                                actionType = plan.actionType,
+                                actionTargetLabel = targetSummary,
+                                inputText = ArtemisSecretRedactor.redactForLog(plan.inputText, isSensitiveInput),
+                                riskLevel = ArtemisRiskLevel.SENSITIVE,
+                                riskReason = if (faNow) verification.reasonFa else verification.reasonEn,
+                                approvalOutcome = if (faNow) "توقف به‌دلیل تغییر صفحه" else "BLOCKED (TARGET DRIFT)",
+                                executionSuccess = false,
+                                executionDetail = if (faNow) verification.reasonFa else verification.reasonEn,
+                                latencyMs = latency
+                            )
+                            _state.update { it.copy(steps = it.steps + driftRecord) }
+                            DevenSystemEventBus.emit(
+                                type = DevenSystemEventType.WORKFLOW_FAILED,
+                                source = "ArtemisTargetVerifier",
+                                messageFa = verification.reasonFa,
+                                messageEn = verification.reasonEn,
+                                severity = DevenEventSeverity.WARNING,
+                                correlationId = sessionId,
+                                taskId = "step_$stepNum",
+                                agentId = "artemis"
+                            )
+                            onStatusBanner(if (faNow) verification.reasonFa else verification.reasonEn)
+                            currentHint = "SAFETY STOP: After user approval, the screen or target element changed (${verification.reasonEn}). Re-observe carefully and propose a fresh action (or ask for approval again if still sensitive)."
+                            continue
+                        }
+                        executionObservation = freshObservation
+                        if (verification.refreshedElementId != null && verification.refreshedElementId != plan.targetElementId) {
+                            executionPlan = plan.copy(targetElementId = verification.refreshedElementId)
+                        }
+                    }
+
                     _state.update { it.copy(phase = ArtemisSessionPhase.ACTING) }
-                    val execResult = controller.executeAction(plan, observation)
+                    UnifiedAgentRuntime.transitionLifecycle(
+                        agentId = "artemis",
+                        nextState = AgentLifecycleState.RUNNING,
+                        projectId = activeProjectId,
+                        correlationId = sessionId
+                    )
+                    val execResult = controller.executeAction(executionPlan, executionObservation)
                     val latencyMs = (System.currentTimeMillis() - stepStartMs).coerceAtLeast(1L)
+                    val targetElForLog = executionPlan.targetElementId?.let { id ->
+                        executionObservation.elements.firstOrNull { it.elementId == id }
+                    }
+                    val sensitiveLogInput = targetElForLog?.isPassword == true ||
+                        (riskAssessment.riskLevel == ArtemisRiskLevel.SENSITIVE &&
+                            (ArtemisSecretRedactor.containsSensitiveSecret(executionPlan.inputText) ||
+                                ArtemisSecretRedactor.isLikelyOtpOnly(executionPlan.inputText) ||
+                                executionObservation.elements.any { it.isPassword }))
 
                     val stepRecord = ArtemisStepRecord(
                         stepNumber = stepNum,
                         timestamp = timeFormat.format(Date()),
-                        activePackage = observation.packageName,
-                        observedElementsCount = observation.elements.size,
-                        hadScreenshot = observation.hasVisualScreenshot,
-                        thought = plan.thought,
-                        actionType = plan.actionType,
-                        actionTargetLabel = execResult.targetLabel.ifBlank { resolveTargetLabel(plan, observation) },
-                        inputText = plan.inputText,
+                        activePackage = executionObservation.packageName,
+                        observedElementsCount = executionObservation.elements.size,
+                        hadScreenshot = executionObservation.hasVisualScreenshot,
+                        thought = executionPlan.thought,
+                        actionType = executionPlan.actionType,
+                        actionTargetLabel = execResult.targetLabel.ifBlank { resolveTargetLabel(executionPlan, executionObservation) },
+                        inputText = ArtemisSecretRedactor.redactForLog(executionPlan.inputText, sensitiveLogInput),
                         riskLevel = riskAssessment.riskLevel,
                         riskReason = if (riskAssessment.riskLevel == ArtemisRiskLevel.SENSITIVE) {
                             if (faNow) riskAssessment.reasonFa else riskAssessment.reasonEn
@@ -402,8 +535,13 @@ class ArtemisAgentEngine(
 
     fun resolvePendingApproval(
         decision: ArtemisApprovalDecision,
-        rejectionReason: String = ""
+        rejectionReason: String = "",
+        expectedSessionId: String? = null,
+        expectedStepNumber: Int? = null
     ) {
+        val pending = _state.value.pendingApproval
+        if (expectedSessionId != null && pending?.sessionId != expectedSessionId) return
+        if (expectedStepNumber != null && pending?.stepNumber != expectedStepNumber) return
         if (decision == ArtemisApprovalDecision.REJECT_AND_REPLAN) {
             lastRejectionFeedback = rejectionReason.trim()
         }
@@ -414,12 +552,24 @@ class ArtemisAgentEngine(
         if (!_state.value.phase.isActive) return
         isPausedFlow.value = true
         _state.update { it.copy(phase = ArtemisSessionPhase.PAUSED) }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.PAUSED,
+            projectId = projectIdProvider(),
+            correlationId = _state.value.sessionId.takeIf { it.isNotBlank() }
+        )
     }
 
     fun resumeMission() {
         if (_state.value.phase != ArtemisSessionPhase.PAUSED) return
         isPausedFlow.value = false
         _state.update { it.copy(phase = ArtemisSessionPhase.PERCEIVING) }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.RUNNING,
+            projectId = projectIdProvider(),
+            correlationId = _state.value.sessionId.takeIf { it.isNotBlank() }
+        )
     }
 
     fun stopMission() {
@@ -493,6 +643,13 @@ class ArtemisAgentEngine(
         }
 
         val currentSnap = _state.value
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.COMPLETED,
+            projectId = projectIdProvider(),
+            correlationId = currentSnap.sessionId.takeIf { it.isNotBlank() }
+        )
+        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
         if (promotedSkill != null) {
             onStatusBanner(
                 if (isFa) "مأموریت آرتمیس به‌عنوان مهارت «${promotedSkill.titleFa}» ذخیره شد."
@@ -508,6 +665,11 @@ class ArtemisAgentEngine(
 
     private fun finishWithError(message: String, ctx: Context?) {
         ArtemisNotificationBridge.dismissNotification(ctx)
+        val snapSession = _state.value.sessionId
+        if (snapSession.isNotBlank()) {
+            UnifiedApprovalEngine.expireSessionTickets(snapSession)
+        }
+        activeApprovalTicketId = null
         _state.update {
             it.copy(
                 phase = ArtemisSessionPhase.ERROR,
@@ -516,12 +678,24 @@ class ArtemisAgentEngine(
                 completedAt = timeFormat.format(Date())
             )
         }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.FAILED,
+            projectId = projectIdProvider(),
+            correlationId = snapSession.takeIf { it.isNotBlank() }
+        )
+        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
         onStatusBanner(message)
     }
 
     private fun stopMissionInternal(ctx: Context?) {
         val isFa = isPersianProvider()
         ArtemisNotificationBridge.dismissNotification(ctx)
+        val snapSession = _state.value.sessionId
+        if (snapSession.isNotBlank()) {
+            UnifiedApprovalEngine.expireSessionTickets(snapSession)
+        }
+        activeApprovalTicketId = null
         _state.update {
             it.copy(
                 phase = ArtemisSessionPhase.STOPPED,
@@ -529,6 +703,13 @@ class ArtemisAgentEngine(
                 completedAt = timeFormat.format(Date())
             )
         }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "artemis",
+            nextState = AgentLifecycleState.STOPPED,
+            projectId = projectIdProvider(),
+            correlationId = snapSession.takeIf { it.isNotBlank() }
+        )
+        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
         onStatusBanner(
             if (isFa) "اجرای ایجنت آرتمیس توسط کاربر متوقف شد." else "Artemis agent mission stopped by user."
         )

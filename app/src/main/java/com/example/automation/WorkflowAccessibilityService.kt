@@ -561,7 +561,11 @@ class WorkflowAccessibilityService : AccessibilityService() {
         return Pair(false, "LongPress element #$elementId not found")
     }
 
-    suspend fun typeIntoArtemisElement(elementId: Int?, text: String): Pair<Boolean, String> {
+    suspend fun typeIntoArtemisElement(
+        elementId: Int?,
+        text: String,
+        allowClipboardFallback: Boolean = false
+    ): Pair<Boolean, String> {
         val root = rootInActiveWindow ?: return Pair(false, "NoActiveWindow")
         val targetNode = elementId?.let { resolveIndexedNode(root, it) }
             ?: findInputNode(root, "")
@@ -574,8 +578,20 @@ class WorkflowAccessibilityService : AccessibilityService() {
         }
         val setOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (setOk) return Pair(true, "ACTION_SET_TEXT")
-        val pasteOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        return if (pasteOk) Pair(true, "ACTION_PASTE") else Pair(false, "SET_TEXT_AND_PASTE_FAILED")
+
+        // Never leak password or sensitive inputs through the shared system clipboard.
+        if (!allowClipboardFallback || targetNode.isPassword) {
+            return Pair(false, "SET_TEXT_FAILED_CLIPBOARD_BLOCKED")
+        }
+
+        val ephemeralLabel = "DEVEN_ARTEMIS_EPHEMERAL"
+        AccessibilityController.copyToSystemClipboard(ephemeralLabel, text)
+        val pasteOk = try {
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } finally {
+            AccessibilityController.clearSystemClipboardIfMatches(ephemeralLabel)
+        }
+        return if (pasteOk) Pair(true, "ACTION_PASTE_CLEARED") else Pair(false, "SET_TEXT_AND_PASTE_FAILED")
     }
 
     fun scrollArtemisElement(elementId: Int?, forward: Boolean): Pair<Boolean, String> {

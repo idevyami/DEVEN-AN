@@ -11,10 +11,15 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 
 data class McpDiscoveryResult(
     val serverName: String,
@@ -52,7 +57,8 @@ interface McpTransportClient {
 
 class RealMcpHttpJsonRpcClient(
     private val connectTimeoutMs: Int = 12_000,
-    private val readTimeoutMs: Int = 25_000
+    private val readTimeoutMs: Int = 25_000,
+    private val dnsResolver: (String) -> Array<InetAddress> = { host -> InetAddress.getAllByName(host) }
 ) : McpTransportClient {
 
     private val sessionCache = ConcurrentHashMap<String, String>()
@@ -108,6 +114,47 @@ class RealMcpHttpJsonRpcClient(
             return sameScheme && sameHost && currentPort == nextPort
         }
 
+        internal fun isRestrictedOrPrivateAddress(address: InetAddress): Boolean {
+            if (address.isAnyLocalAddress ||
+                address.isLoopbackAddress ||
+                address.isLinkLocalAddress ||
+                address.isSiteLocalAddress ||
+                address.isMulticastAddress
+            ) {
+                return true
+            }
+            val bytes = address.address
+            if (address is Inet6Address && bytes.isNotEmpty()) {
+                // IPv6 Unique Local Address (fc00::/7)
+                if ((bytes[0].toInt() and 0xFE) == 0xFC) return true
+            }
+            if (bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                // Carrier-Grade NAT (100.64.0.0/10) and cloud metadata/reserved link-local
+                if (b0 == 100 && b1 in 64..127) return true
+                if (b0 == 0) return true
+            }
+            return false
+        }
+
+        internal fun validateResolvedHostAddresses(
+            host: String,
+            resolver: (String) -> Array<InetAddress>
+        ) {
+            if (isLoopbackHost(host)) return
+            val resolved = resolver(host)
+            if (resolved.isEmpty()) {
+                throw IllegalArgumentException("MCP host '$host' did not resolve to any valid address.")
+            }
+            val blocked = resolved.firstOrNull { isRestrictedOrPrivateAddress(it) }
+            if (blocked != null) {
+                throw IllegalArgumentException(
+                    "MCP host '$host' resolved to restricted internal/private address '${blocked.hostAddress}' and was blocked."
+                )
+            }
+        }
+
         /**
          * Extracts the JSON-RPC 2.0 payload object from either standard `application/json`
          * or Streamable HTTP `text/event-stream` (`data: {...}`) responses.
@@ -132,7 +179,54 @@ class RealMcpHttpJsonRpcClient(
         }
     }
 
-    private fun validateEndpointUrl(endpoint: String): URL {
+    internal data class ValidatedMcpEndpoint(
+        val url: URL,
+        val pinnedAddress: InetAddress?
+    )
+
+    /**
+     * SSLSocketFactory that connects the underlying TCP socket to the pre-validated IP address
+     * while preserving TLS SNI and certificate hostname verification for the original domain.
+     */
+    private class PinnedAddressSSLSocketFactory(
+        private val delegate: SSLSocketFactory,
+        private val pinnedHost: String,
+        private val pinnedAddress: InetAddress
+    ) : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket {
+            return delegate.createSocket(s, pinnedHost, port, autoClose)
+        }
+
+        override fun createSocket(host: String?, port: Int): Socket {
+            val raw = Socket(pinnedAddress, port)
+            return delegate.createSocket(raw, pinnedHost, port, true)
+        }
+
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket {
+            val raw = Socket(pinnedAddress, port, localHost, localPort)
+            return delegate.createSocket(raw, pinnedHost, port, true)
+        }
+
+        override fun createSocket(host: InetAddress?, port: Int): Socket {
+            val raw = Socket(pinnedAddress, port)
+            return delegate.createSocket(raw, pinnedHost, port, true)
+        }
+
+        override fun createSocket(
+            address: InetAddress?,
+            port: Int,
+            localAddress: InetAddress?,
+            localPort: Int
+        ): Socket {
+            val raw = Socket(pinnedAddress, port, localAddress, localPort)
+            return delegate.createSocket(raw, pinnedHost, port, true)
+        }
+    }
+
+    internal fun resolveAndValidateEndpoint(endpoint: String): ValidatedMcpEndpoint {
         val trimmed = endpoint.trim()
         val uri = try {
             URI(trimmed)
@@ -155,22 +249,46 @@ class RealMcpHttpJsonRpcClient(
                 "Unsupported MCP endpoint scheme '$scheme'. HTTPS (or loopback HTTP) is required."
             )
         }
-        return uri.toURL()
+        val pinnedIp = if (isLoopbackHost(host)) {
+            null
+        } else {
+            val resolved = dnsResolver(host)
+            if (resolved.isEmpty()) {
+                throw IllegalArgumentException("MCP host '$host' did not resolve to any valid address.")
+            }
+            val blocked = resolved.firstOrNull { isRestrictedOrPrivateAddress(it) }
+            if (blocked != null) {
+                throw IllegalArgumentException(
+                    "MCP host '$host' resolved to restricted internal/private address '${blocked.hostAddress}' and was blocked."
+                )
+            }
+            resolved.first()
+        }
+        return ValidatedMcpEndpoint(uri.toURL(), pinnedIp)
     }
 
     private fun postJsonRpc(
-        initialUrl: URL,
+        initialEndpoint: ValidatedMcpEndpoint,
         payload: JSONObject,
         authHeader: String?,
         sessionId: String? = null
     ): Triple<Int, String?, JSONObject> {
-        var currentUrl = initialUrl
+        var currentEndpoint = initialEndpoint
         var activeAuth = authHeader
         var activeSession = sessionId
         var redirects = 0
 
         while (true) {
+            val currentUrl = currentEndpoint.url
             val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                if (this is HttpsURLConnection && currentEndpoint.pinnedAddress != null) {
+                    val baseFactory = sslSocketFactory
+                    sslSocketFactory = PinnedAddressSSLSocketFactory(
+                        delegate = baseFactory,
+                        pinnedHost = currentUrl.host,
+                        pinnedAddress = currentEndpoint.pinnedAddress
+                    )
+                }
                 instanceFollowRedirects = false
                 requestMethod = "POST"
                 connectTimeout = connectTimeoutMs
@@ -207,12 +325,12 @@ class RealMcpHttpJsonRpcClient(
                     val location = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
                         ?: throw IllegalStateException("MCP HTTP $statusCode redirect missing Location header.")
                     val resolved = currentUrl.toURI().resolve(location).toString()
-                    val nextUrl = validateEndpointUrl(resolved)
-                    if (!shouldKeepAuthHeaderOnRedirect(currentUrl, nextUrl)) {
+                    val nextEndpoint = resolveAndValidateEndpoint(resolved)
+                    if (!shouldKeepAuthHeaderOnRedirect(currentUrl, nextEndpoint.url)) {
                         activeAuth = null
                     }
                     activeSession = returnedSessionId
-                    currentUrl = nextUrl
+                    currentEndpoint = nextEndpoint
                     redirects++
                     continue
                 }
@@ -241,7 +359,7 @@ class RealMcpHttpJsonRpcClient(
     ): Result<McpDiscoveryResult> = withContext(Dispatchers.IO) {
         try {
             val startMs = System.currentTimeMillis()
-            val url = validateEndpointUrl(endpoint)
+            val validatedEndpoint = resolveAndValidateEndpoint(endpoint)
             val endpointKey = normalizeEndpointKey(endpoint)
 
             // 1. JSON-RPC 2.0 initialize handshake
@@ -258,7 +376,7 @@ class RealMcpHttpJsonRpcClient(
                     })
                 })
             }
-            val (_, initSessionId, initJson) = postJsonRpc(url, initPayload, authHeader)
+            val (_, initSessionId, initJson) = postJsonRpc(validatedEndpoint, initPayload, authHeader)
             var activeSessionId = initSessionId?.takeIf { it.isNotBlank() }
             if (activeSessionId != null) {
                 sessionCache[endpointKey] = activeSessionId
@@ -268,7 +386,7 @@ class RealMcpHttpJsonRpcClient(
             }
             val initResult = initJson.optJSONObject("result") ?: JSONObject()
             val serverInfo = initResult.optJSONObject("serverInfo")
-            val serverName = serverInfo?.optString("name")?.takeIf { it.isNotBlank() } ?: url.host
+            val serverName = serverInfo?.optString("name")?.takeIf { it.isNotBlank() } ?: validatedEndpoint.url.host
             val protocolVersion = initResult.optString("protocolVersion").ifBlank { "2024-11-05" }
 
             // 2. Best-effort notifications/initialized (always preserve coroutine cancellation)
@@ -277,7 +395,7 @@ class RealMcpHttpJsonRpcClient(
                     put("jsonrpc", "2.0")
                     put("method", "notifications/initialized")
                 }
-                val (_, notifySessionId, _) = postJsonRpc(url, notifyPayload, authHeader, activeSessionId)
+                val (_, notifySessionId, _) = postJsonRpc(validatedEndpoint, notifyPayload, authHeader, activeSessionId)
                 if (!notifySessionId.isNullOrBlank()) {
                     activeSessionId = notifySessionId
                     sessionCache[endpointKey] = notifySessionId
@@ -296,7 +414,7 @@ class RealMcpHttpJsonRpcClient(
                 put("method", "tools/list")
                 put("params", JSONObject())
             }
-            val (_, listSessionId, listJson) = postJsonRpc(url, listPayload, authHeader, activeSessionId)
+            val (_, listSessionId, listJson) = postJsonRpc(validatedEndpoint, listPayload, authHeader, activeSessionId)
             if (!listSessionId.isNullOrBlank()) {
                 activeSessionId = listSessionId
                 sessionCache[endpointKey] = listSessionId
@@ -364,7 +482,7 @@ class RealMcpHttpJsonRpcClient(
     ): Result<McpToolCallResult> = withContext(Dispatchers.IO) {
         try {
             val startMs = System.currentTimeMillis()
-            val url = validateEndpointUrl(endpoint)
+            val validatedEndpoint = resolveAndValidateEndpoint(endpoint)
             val endpointKey = normalizeEndpointKey(endpoint)
             val parsedArgs = try {
                 val trimmed = argumentsJson.trim()
@@ -383,7 +501,7 @@ class RealMcpHttpJsonRpcClient(
                 })
             }
             val existingSession = sessionCache[endpointKey]
-            val (_, returnedSessionId, respJson) = postJsonRpc(url, callPayload, authHeader, existingSession)
+            val (_, returnedSessionId, respJson) = postJsonRpc(validatedEndpoint, callPayload, authHeader, existingSession)
             if (!returnedSessionId.isNullOrBlank()) {
                 sessionCache[endpointKey] = returnedSessionId
             }

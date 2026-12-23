@@ -6,9 +6,11 @@ import com.example.automation.AccessibilityController
 import com.example.automation.TeachModeAppSignature
 import com.example.automation.TeachModeRegistry
 import com.example.automation.WorkflowAccessibilityService
+import com.example.core.AgentLifecycleState
 import com.example.core.DevenSystemEventBus
 import com.example.core.DevenSystemEventType
 import com.example.core.ProjectContextEngine
+import com.example.core.UnifiedAgentRuntime
 import com.example.data.DevenPersistenceManager
 import com.example.mcp.UnifiedMcpGateway
 import com.example.models.AutomationStageState
@@ -128,6 +130,15 @@ internal class MainCouncilAndVaultCoordinator(
         val topic = rawTopic.trim().ifBlank { _uiState.value.councilTopic }
         val isFa = _uiState.value.isPersian
 
+        val councilCorrId = "council_${System.currentTimeMillis()}"
+        val activeProjId = _uiState.value.activeProjectId.takeIf { it.isNotBlank() }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "council",
+            nextState = AgentLifecycleState.RUNNING,
+            projectId = activeProjId,
+            correlationId = councilCorrId
+        )
+
         councilJob = vm.vmScope.launch {
             vm.livePipelineCoordinator.setCouncilAiError(null)
             _uiState.update { state ->
@@ -196,6 +207,13 @@ internal class MainCouncilAndVaultCoordinator(
                             lastStatusBanner = errMsg
                         )
                     }
+                    UnifiedAgentRuntime.transitionLifecycle(
+                        agentId = "council",
+                        nextState = AgentLifecycleState.FAILED,
+                        projectId = activeProjId,
+                        correlationId = councilCorrId
+                    )
+                    DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
                     return@launch
                 }
 
@@ -250,6 +268,13 @@ internal class MainCouncilAndVaultCoordinator(
                     ?: if (isFa) "تولید جمع‌بندی نهایی شورا با Gemini زنده ناموفق بود." else "Live Gemini council verdict synthesis failed."
                 vm.livePipelineCoordinator.setCouncilAiError(errMsg)
                 _uiState.update { it.copy(isCouncilRunning = false, lastStatusBanner = errMsg) }
+                UnifiedAgentRuntime.transitionLifecycle(
+                    agentId = "council",
+                    nextState = AgentLifecycleState.FAILED,
+                    projectId = activeProjId,
+                    correlationId = councilCorrId
+                )
+                DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
                 return@launch
             }
 
@@ -279,6 +304,13 @@ internal class MainCouncilAndVaultCoordinator(
                     }
                 )
             }
+            UnifiedAgentRuntime.transitionLifecycle(
+                agentId = "council",
+                nextState = AgentLifecycleState.COMPLETED,
+                projectId = activeProjId,
+                correlationId = councilCorrId
+            )
+            DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
 
             // Auto-Pipeline: Sync Council verdict into Obsidian Vault & promote action items to Project Tasks
             vm.livePipelineCoordinator.publishOutputToSharedVaultPipeline(
@@ -698,10 +730,18 @@ internal class MainCouncilAndVaultCoordinator(
             ?: state.projects.firstOrNull()
             ?: return
         val scopedMemories = ProjectContextEngine.buildSnapshot(state, projectId = activeProject.id)?.relatedMemories
-            ?: state.memories
+            ?: emptyList()
         val injectedMemories = scopedMemories.filter { state.selectedContextMemoryIds.contains(it.id) }
             .ifEmpty { scopedMemories.take(2) }
         val connectedMcp = state.mcpServers.filter { it.isConnected }
+
+        val forgeCorrId = "forge_${System.currentTimeMillis()}"
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "forge",
+            nextState = AgentLifecycleState.RUNNING,
+            projectId = activeProject.id,
+            correlationId = forgeCorrId
+        )
 
         val artifact = DevenPersistenceManager.compileMultiAgentPrompt(
             directive = directive,
@@ -726,6 +766,13 @@ internal class MainCouncilAndVaultCoordinator(
                 }
             )
         }
+        UnifiedAgentRuntime.transitionLifecycle(
+            agentId = "forge",
+            nextState = AgentLifecycleState.COMPLETED,
+            projectId = activeProject.id,
+            correlationId = forgeCorrId
+        )
+        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
     }
 
     fun selectPromptArtifact(promptId: String) {

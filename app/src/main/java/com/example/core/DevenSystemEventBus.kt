@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DevenSystemEventType(val labelFa: String, val labelEn: String) {
     PROJECT_CREATED("ایجاد پروژه", "Project Created"),
@@ -54,7 +57,7 @@ data class DevenSystemEvent(
  */
 object DevenSystemEventBus {
 
-    const val DEFAULT_MAX_EVENTS = 150
+    const val DEFAULT_MAX_EVENTS = 400
 
     private val _events = MutableStateFlow<List<DevenSystemEvent>>(emptyList())
     val events: StateFlow<List<DevenSystemEvent>> = _events.asStateFlow()
@@ -62,8 +65,28 @@ object DevenSystemEventBus {
     @Volatile
     private var persistenceSink: ((String) -> Unit)? = null
 
+    @Volatile
+    private var lastMaxEventsForPersist: Int = DEFAULT_MAX_EVENTS
+
+    @Volatile
+    private var persistDebounceMs: Long = 250L
+
+    private val persistScheduled = AtomicBoolean(false)
+    private val persistDirty = AtomicBoolean(false)
+    private val persistExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "DevenEventBusPersist").apply { isDaemon = true }
+    }
+
     fun attachPersistenceSink(sink: ((String) -> Unit)?) {
+        attachPersistenceSink(debounceMs = 250L, sink = sink)
+    }
+
+    fun attachPersistenceSink(
+        debounceMs: Long,
+        sink: ((String) -> Unit)?
+    ) {
         persistenceSink = sink
+        persistDebounceMs = debounceMs.coerceAtLeast(0L)
     }
 
     fun emit(
@@ -79,6 +102,7 @@ object DevenSystemEventBus {
         taskId: String? = null,
         agentId: String? = null
     ): DevenSystemEvent {
+        val boundedMax = maxEvents.coerceAtLeast(1)
         val event = DevenSystemEvent(
             type = type,
             severity = severity,
@@ -92,10 +116,36 @@ object DevenSystemEventBus {
             agentId = agentId?.takeIf { it.isNotBlank() }
         )
         _events.update { current ->
-            (listOf(event) + current).take(maxEvents.coerceAtLeast(1))
+            (listOf(event) + current).take(boundedMax)
         }
-        persistenceSink?.invoke(exportToJson(maxEvents = maxEvents.coerceAtLeast(1)))
+        lastMaxEventsForPersist = boundedMax
+        schedulePersistenceFlush()
         return event
+    }
+
+    private fun schedulePersistenceFlush() {
+        val sink = persistenceSink ?: return
+        if (persistDebounceMs <= 0L) {
+            sink(exportToJson(maxEvents = lastMaxEventsForPersist))
+            return
+        }
+        persistDirty.set(true)
+        if (persistScheduled.compareAndSet(false, true)) {
+            persistExecutor.schedule(
+                {
+                    persistScheduled.set(false)
+                    flushPersistence()
+                },
+                persistDebounceMs,
+                TimeUnit.MILLISECONDS
+            )
+        }
+    }
+
+    fun flushPersistence() {
+        val sink = persistenceSink ?: return
+        if (!persistDirty.compareAndSet(true, false)) return
+        sink(exportToJson(maxEvents = lastMaxEventsForPersist))
     }
 
     fun eventsForProject(projectId: String): List<DevenSystemEvent> {
@@ -105,6 +155,85 @@ object DevenSystemEventBus {
     fun eventsForCorrelation(correlationId: String): List<DevenSystemEvent> {
         if (correlationId.isBlank()) return emptyList()
         return _events.value.filter { it.correlationId == correlationId }
+    }
+
+    fun traceForCorrelation(correlationId: String): List<DevenSystemEvent> {
+        if (correlationId.isBlank()) return emptyList()
+        return _events.value
+            .asReversed()
+            .filter { it.correlationId == correlationId }
+            .sortedBy { it.timestampEpochMs }
+    }
+
+    fun queryEvents(
+        projectId: String? = null,
+        agentId: String? = null,
+        type: DevenSystemEventType? = null,
+        severity: DevenEventSeverity? = null,
+        searchQuery: String? = null,
+        limit: Int = DEFAULT_MAX_EVENTS
+    ): List<DevenSystemEvent> {
+        val needle = searchQuery?.trim()?.lowercase().orEmpty()
+        return _events.value.asSequence()
+            .filter { projectId == null || it.projectId == projectId }
+            .filter { agentId == null || it.agentId == agentId }
+            .filter { type == null || it.type == type }
+            .filter { severity == null || it.severity == severity }
+            .filter { ev ->
+                needle.isEmpty() ||
+                    ev.source.lowercase().contains(needle) ||
+                    ev.messageEn.lowercase().contains(needle) ||
+                    ev.messageFa.lowercase().contains(needle) ||
+                    ev.taskId?.lowercase()?.contains(needle) == true ||
+                    ev.correlationId?.lowercase()?.contains(needle) == true
+            }
+            .take(limit.coerceAtLeast(1))
+            .toList()
+    }
+
+    fun exportTraceReportJson(correlationId: String): String {
+        val trace = traceForCorrelation(correlationId)
+        val root = JSONObject().apply {
+            put("correlationId", correlationId)
+            put("eventCount", trace.size)
+            put("events", JSONArray().apply {
+                trace.forEach { e ->
+                    put(
+                        JSONObject().apply {
+                            put("id", e.id)
+                            put("type", e.type.name)
+                            put("severity", e.severity.name)
+                            put("source", e.source)
+                            if (e.projectId != null) put("projectId", e.projectId)
+                            if (e.agentId != null) put("agentId", e.agentId)
+                            if (e.taskId != null) put("taskId", e.taskId)
+                            if (e.parentEventId != null) put("parentEventId", e.parentEventId)
+                            put("messageFa", e.messageFa)
+                            put("messageEn", e.messageEn)
+                            put("timestampEpochMs", e.timestampEpochMs)
+                        }
+                    )
+                }
+            })
+        }
+        return root.toString()
+    }
+
+    fun exportTraceReportMarkdown(correlationId: String, isPersian: Boolean = false): String {
+        val trace = traceForCorrelation(correlationId)
+        if (trace.isEmpty()) {
+            return if (isPersian) "رویدادی برای شناسه `$correlationId` یافت نشد." else "No events found for trace `$correlationId`."
+        }
+        return buildString {
+            appendLine(if (isPersian) "# گزارش اجرای مأموریت ($correlationId)" else "# Execution Trace Report ($correlationId)")
+            appendLine()
+            trace.forEachIndexed { idx, e ->
+                val msg = if (isPersian) e.messageFa.ifBlank { e.messageEn } else e.messageEn.ifBlank { e.messageFa }
+                val agentPart = e.agentId?.let { " | agent=$it" }.orEmpty()
+                val taskPart = e.taskId?.let { " | task=$it" }.orEmpty()
+                appendLine("${idx + 1}. **[${e.severity.name}] ${e.type.name}** (`${e.source}`$agentPart$taskPart): $msg")
+            }
+        }.trim()
     }
 
     fun exportToJson(maxEvents: Int = DEFAULT_MAX_EVENTS): String {

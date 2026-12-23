@@ -32,7 +32,7 @@ internal fun MainWorkflowAndGovernanceCoordinator.startBackgroundThinkingJobImpl
     val now = vm.timeFormat.format(Date())
     val activeProj = snap.projects.firstOrNull { it.id == snap.activeProjectId } ?: snap.projects.firstOrNull()
     val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProj?.id ?: snap.activeProjectId)?.relatedMemories
-        ?: snap.memories
+        ?: emptyList()
     val lockedMemories = scopedMemories
         .filter { it.isLockedDecision || snap.selectedContextMemoryIds.contains(it.id) }
         .ifEmpty { scopedMemories.take(4) }

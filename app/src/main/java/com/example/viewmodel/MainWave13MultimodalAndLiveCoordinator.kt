@@ -688,7 +688,8 @@ internal class MainWave13MultimodalAndLiveCoordinator(
         val activePrompt = snap.compiledPrompts.firstOrNull { it.id == snap.activePromptArtifactId }
             ?: snap.compiledPrompts.firstOrNull()
             ?: return
-        val lockedRules = snap.memories.filter { it.isLockedDecision }.map { "${it.title}: ${it.summary}" }
+        val scopedSnapshot = com.example.core.ProjectContextEngine.buildSnapshot(snap, projectId = snap.activeProjectId)
+        val lockedRules = (scopedSnapshot?.lockedDecisions ?: emptyList()).map { "${it.title}: ${it.summary}" }
 
         forgeCompressJob?.cancel()
         _liveForgeState.update { it.copy(isCompressionLoading = true, compressionError = null) }

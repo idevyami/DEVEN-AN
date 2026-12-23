@@ -13,6 +13,7 @@ import com.example.artemis.ArtemisSessionPhase
 import com.example.artemis.ArtemisSessionState
 import com.example.artemis.ArtemisTraceToSkillCompiler
 import com.example.automation.AccessibilityController
+import com.example.core.UnifiedAgentRuntime
 import com.example.models.AppConnectionProtocol
 import com.example.models.AppScreen
 import com.example.models.DirectAppInjectionLogEntry
@@ -54,7 +55,8 @@ internal class MainArtemisCoordinator(
         onStatusBanner = { message ->
             vm._uiState.update { it.copy(lastStatusBanner = message) }
         },
-        postActionDelayMsProvider = { postActionDelayMsForTest ?: 450L }
+        postActionDelayMsProvider = { postActionDelayMsForTest ?: 450L },
+        projectIdProvider = { vm._uiState.value.activeProjectId.takeIf { it.isNotBlank() } }
     )
 
     val state: StateFlow<ArtemisSessionState> = engine.state
@@ -143,6 +145,19 @@ internal class MainArtemisCoordinator(
             } else {
                 "Inside ${profile.name} (${profile.packageName}), enter the following prompt into the chat input, tap Send, wait until the reply finishes, and extract the final response:\n${promptText.take(650)}"
             }
+            val fromAgent = when (origin) {
+                ArtemisOriginSource.AI_COUNCIL -> "council"
+                ArtemisOriginSource.PROMPT_MCP -> "forge"
+                else -> origin.name.lowercase()
+            }
+            UnifiedAgentRuntime.sendAgentMessage(
+                correlationId = "handoff_${System.currentTimeMillis()}",
+                projectId = vm._uiState.value.activeProjectId.takeIf { it.isNotBlank() },
+                fromAgentId = fromAgent,
+                toAgentId = "artemis",
+                subject = "External AI app takeover: ${profile.name}",
+                body = promptText.take(200)
+            )
             startMission(
                 goal = aiGoal,
                 origin = origin,

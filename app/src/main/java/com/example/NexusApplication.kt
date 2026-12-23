@@ -15,6 +15,11 @@ class NexusApplication : Application() {
         DevenSystemEventBus.attachPersistenceSink { json ->
             DevenPersistenceManager.saveSystemEventsJson(json)
         }
+        com.example.core.UnifiedAgentRuntime.bootstrapDefaults()
+        val restoredRuntime = DevenPersistenceManager.loadRuntimeSnapshotJson()
+        if (restoredRuntime.isNotBlank()) {
+            com.example.core.UnifiedAgentRuntime.importSnapshotJson(restoredRuntime)
+        }
     }
 
     companion object {

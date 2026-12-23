@@ -271,7 +271,7 @@ class DevenWave38EngineeringIntegrityTest {
     @Test
     fun devenSystemEventBus_persistsCorrelationMetadataAcrossJsonRoundTrip() {
         var persistedSnapshot = ""
-        DevenSystemEventBus.attachPersistenceSink { json -> persistedSnapshot = json }
+        DevenSystemEventBus.attachPersistenceSink(debounceMs = 0L) { json -> persistedSnapshot = json }
 
         val parent = DevenSystemEventBus.emit(
             type = DevenSystemEventType.AGENT_STARTED,

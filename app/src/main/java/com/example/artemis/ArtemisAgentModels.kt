@@ -7,6 +7,7 @@ import com.example.skills.SkillCategory
 import com.example.skills.SkillParameterSpec
 import com.example.skills.SkillRecorderEngine
 import com.example.skills.SkillStepActionType
+import java.security.MessageDigest
 import java.util.Locale
 
 enum class ArtemisActionType(
@@ -137,6 +138,58 @@ data class ArtemisScreenObservation(
         return "$packageName#${elements.size}#$topElements"
     }
 
+    /**
+     * Full content + layout SHA-256 signature used for post-approval coordinate verification.
+     * Catches text mutations even when element count, IDs, and bounds appear unchanged.
+     */
+    fun contentSignature(): String {
+        val raw = buildString {
+            append(packageName.trim().lowercase(Locale.ROOT)).append('#')
+            append(screenWidthPx).append('x').append(screenHeightPx).append('#')
+            append(elements.size).append('#')
+            elements.forEach { el ->
+                append(el.elementId).append(':')
+                append(el.className).append(':')
+                append(el.viewId).append(':')
+                append(el.text).append(':')
+                append(el.contentDescription).append(':')
+                append(el.isPassword).append(':')
+                append(el.isEditable).append(':')
+                append(el.left).append(',').append(el.top).append(',').append(el.right).append(',').append(el.bottom)
+                append('|')
+            }
+            append("#TXT#")
+            append(visibleTextSummary.trim().replace(Regex("\\s+"), " "))
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Lightweight 8x8 sampled pixel luminance fingerprint for visual drift detection
+     * when screenshots are available on both pre- and post-approval observations.
+     */
+    fun visualFingerprint(): String? {
+        val bmp = screenshotBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        return runCatching {
+            val grid = StringBuilder(64)
+            for (gy in 0 until 8) {
+                val py = ((gy + 0.5) * bmp.height / 8.0).toInt().coerceIn(0, bmp.height - 1)
+                for (gx in 0 until 8) {
+                    val px = ((gx + 0.5) * bmp.width / 8.0).toInt().coerceIn(0, bmp.width - 1)
+                    val color = bmp.getPixel(px, py)
+                    val r = (color shr 16) and 0xFF
+                    val g = (color shr 8) and 0xFF
+                    val b = color and 0xFF
+                    val luma = (r * 3 + g * 6 + b) / 10
+                    grid.append((luma / 16).toString(16))
+                }
+            }
+            grid.toString()
+        }.getOrNull()
+    }
+
     fun toCompactTreeText(maxElements: Int = 65): String = buildString {
         appendLine("Active Package: ${packageName.ifBlank { "unknown" }}")
         appendLine("Screen: ${screenWidthPx}x${screenHeightPx} | Elements: ${elements.size} | ScreenshotAttached: $hasVisualScreenshot")
@@ -210,7 +263,7 @@ data class ArtemisSessionState(
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val accessibilityConnected: Boolean = false,
     val hybridVisionAvailable: Boolean = true,
-    val autoSaveAsSkill: Boolean = true,
+    val autoSaveAsSkill: Boolean = false,
     val lastObservedPackage: String = "",
     val lastObservedElementCount: Int = 0,
     val lastHadScreenshot: Boolean = false,
@@ -236,50 +289,6 @@ data class ArtemisSessionState(
  */
 object ArtemisRiskClassifier {
 
-    private val paymentKeywords = listOf(
-        "pay", "purchase", "buy", "checkout", "confirm order", "place order", "transfer",
-        "withdraw", "wallet", "payment", "subscribe", "پرداخت", "خرید", "انتقال وجه", "سفارش", "تایید پرداخت"
-    )
-
-    private val destructiveKeywords = listOf(
-        "delete", "uninstall", "remove", "erase", "factory reset", "format", "wipe", "clear all",
-        "حذف", "پاک کردن", "لغو نصب", "بازنشانی", "پاکسازی کامل"
-    )
-
-    private val externalSendKeywords = listOf(
-        "send email", "send message", "send sms", "post", "publish", "tweet", "call ", "dial",
-        "ارسال پیامک", "ارسال ایمیل", "انتشار", "تماس"
-    )
-
-    private val securitySettingsKeywords = listOf(
-        "security", "password", "passcode", "pin", "otp", "verification code", "permissions",
-        "biometric", "fingerprint", "device admin", "accessibility", "factory",
-        "رمز", "گذرواژه", "کد تایید", "امنیت", "دسترسی", "اثر انگشت"
-    )
-
-    private val aiAppPackages = setOf(
-        "com.openai.chatgpt",
-        "com.anthropic.claude",
-        "com.google.android.apps.bard",
-        "com.google.android.apps.notebooklm",
-        "ai.perplexity.app.android",
-        "com.deepseek.chat",
-        "com.microsoft.copilot",
-        "ai.x.grok",
-        "ai.qwenlm.chat.android",
-        "md.obsidian"
-    )
-
-    private val messagingPackages = setOf(
-        "com.whatsapp",
-        "org.telegram.messenger",
-        "com.google.android.apps.messaging",
-        "com.google.android.gm",
-        "com.instagram.android",
-        "com.twitter.android",
-        "com.linkedin.android"
-    )
-
     data class RiskAssessment(
         val riskLevel: ArtemisRiskLevel,
         val reasonFa: String,
@@ -289,110 +298,7 @@ object ArtemisRiskClassifier {
     fun evaluate(
         plan: ArtemisActionPlan,
         observation: ArtemisScreenObservation
-    ): RiskAssessment {
-        // Non-mutating terminal/read/navigation actions are always safe
-        if (plan.actionType in setOf(
-                ArtemisActionType.FINISH,
-                ArtemisActionType.FAIL,
-                ArtemisActionType.WAIT,
-                ArtemisActionType.READ_EXTRACT,
-                ArtemisActionType.SCROLL,
-                ArtemisActionType.PRESS_BACK,
-                ArtemisActionType.PRESS_HOME,
-                ArtemisActionType.OPEN_RECENTS,
-                ArtemisActionType.OPEN_NOTIFICATIONS
-            )
-        ) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SAFE,
-                reasonFa = "اقدام پیمایشی/خواندنی ایمن",
-                reasonEn = "Safe navigation/read action"
-            )
-        }
-
-        val targetElement = plan.targetElementId?.let { id ->
-            observation.elements.firstOrNull { it.elementId == id }
-        }
-        val pkgLower = observation.packageName.lowercase(Locale.ROOT)
-        val combinedTargetText = buildString {
-            append(targetElement?.text.orEmpty()).append(' ')
-            append(targetElement?.contentDescription.orEmpty()).append(' ')
-            append(targetElement?.viewId.orEmpty()).append(' ')
-            append(plan.inputText).append(' ')
-            append(plan.targetPackageOrApp).append(' ')
-            append(plan.thought)
-        }.lowercase(Locale.ROOT)
-
-        // 1. Password / OTP field protection
-        if (targetElement?.isPassword == true ||
-            (plan.actionType == ArtemisActionType.TYPE_TEXT && observation.elements.any { it.isPassword })
-        ) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = "تشخیص فیلد رمز عبور یا کد امنیتی — نیازمند تأیید صریح شما پیش از ادامه.",
-                reasonEn = "Detected password or security credential field — explicit confirmation required."
-            )
-        }
-
-        // 2. Payment / Financial action protection
-        if (paymentKeywords.any { combinedTargetText.contains(it) }) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = "تشخیص اقدام مالی یا پرداخت/خرید — پیش از اجرا منتظر تأیید شما می‌ماند.",
-                reasonEn = "Detected financial, checkout, or payment action — requires explicit approval."
-            )
-        }
-
-        // 3. Destructive / Delete / Uninstall protection
-        if (destructiveKeywords.any { combinedTargetText.contains(it) }) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = "تشخیص عملیات حذف یا لغو نصب داده/اپ — نیازمند تأیید صریح شما.",
-                reasonEn = "Detected destructive delete, erase, or uninstall action — requires approval."
-            )
-        }
-
-        // 4. External messaging / publishing send buttons (exempt known AI chat apps where sending a prompt is normal)
-        val isKnownAiApp = aiAppPackages.any { pkgLower.contains(it) }
-        val isMessagingApp = messagingPackages.any { pkgLower.contains(it) }
-        if (!isKnownAiApp && (
-                externalSendKeywords.any { combinedTargetText.contains(it) } ||
-                (isMessagingApp && (combinedTargetText.contains("send") || combinedTargetText.contains("ارسال")))
-            )
-        ) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = "تشخیص ارسال پیام یا ایمیل بیرونی — پیش از ارسال منتظر تأیید شما است.",
-                reasonEn = "Detected outgoing external message/email/post — requires explicit approval."
-            )
-        }
-
-        // 5. Security / System settings mutations
-        val isSettingsPkg = pkgLower.contains("settings") || pkgLower.contains("packageinstaller")
-        if (isSettingsPkg && securitySettingsKeywords.any { combinedTargetText.contains(it) }) {
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = "تشخیص تغییر تنظیمات امنیتی یا دسترسی‌های سیستم — نیازمند تأیید شما.",
-                reasonEn = "Detected security or system permission setting change — requires approval."
-            )
-        }
-
-        // 6. Honor Gemini's own SENSITIVE classification if flagged
-        if (plan.riskLevel == ArtemisRiskLevel.SENSITIVE) {
-            val modelReason = plan.riskReason.trim()
-            return RiskAssessment(
-                riskLevel = ArtemisRiskLevel.SENSITIVE,
-                reasonFa = modelReason.ifBlank { "Gemini این اقدام را حساس تشخیص داد و منتظر تأیید شماست." },
-                reasonEn = modelReason.ifBlank { "Flagged as sensitive by Gemini — awaiting your confirmation." }
-            )
-        }
-
-        return RiskAssessment(
-            riskLevel = ArtemisRiskLevel.SAFE,
-            reasonFa = "اقدام ایمن تشخیص داده شد.",
-            reasonEn = "Classified as safe for autonomous execution."
-        )
-    }
+    ): RiskAssessment = ArtemisSafetyEngine.evaluate(plan, observation)
 }
 
 /**
@@ -402,7 +308,7 @@ object ArtemisRiskClassifier {
 object ArtemisTraceToSkillCompiler {
 
     fun compileFromSession(session: ArtemisSessionState): RecordedSkill {
-        val cleanGoal = session.goal.trim().ifBlank { "Artemis Phone Mission" }
+        val cleanGoal = ArtemisSecretRedactor.redact(session.goal.trim()).ifBlank { "Artemis Phone Mission" }
         val shortTitle = cleanGoal.take(42)
         val skillId = "skill_artemis_${System.currentTimeMillis()}"
         val params = mutableListOf(
@@ -426,22 +332,30 @@ object ArtemisTraceToSkillCompiler {
         }
 
         meaningfulTrace.take(8).forEachIndexed { idx, step ->
-            val targetLabel = step.actionTargetLabel.ifBlank { step.activePackage.ifBlank { "ANDROID_OS" } }
+            val targetLabel = ArtemisSecretRedactor.redact(
+                step.actionTargetLabel.ifBlank { step.activePackage.ifBlank { "ANDROID_OS" } }
+            )
+            val isSensitiveInput = step.riskLevel == ArtemisRiskLevel.SENSITIVE ||
+                ArtemisSecretRedactor.containsSensitiveSecret(step.inputText) ||
+                ArtemisSecretRedactor.isLikelyOtpOnly(step.inputText)
+            val sanitizedInput = if (isSensitiveInput) "" else ArtemisSecretRedactor.redact(step.inputText)
+            val sanitizedThought = ArtemisSecretRedactor.redact(step.thought)
+
             val payload = if (step.actionType == ArtemisActionType.TYPE_TEXT && step.inputText.isNotBlank() && !typedParamAdded) {
                 typedParamAdded = true
                 params += SkillParameterSpec(
                     key = "input_text",
-                    labelFa = "متن ورودی برای تایپ",
-                    labelEn = "Input Text Payload",
-                    defaultValue = step.inputText.take(180),
+                    labelFa = if (isSensitiveInput) "مقدار ورودی (برای امنیت ذخیره نشد)" else "متن ورودی برای تایپ",
+                    labelEn = if (isSensitiveInput) "Input Value (redacted for privacy)" else "Input Text Payload",
+                    defaultValue = sanitizedInput.take(180),
                     required = true
                 )
                 "{{input_text}}"
             } else {
                 buildString {
                     append(step.actionType.name)
-                    if (step.inputText.isNotBlank()) append(": ${step.inputText.take(120)}")
-                    else if (step.thought.isNotBlank()) append(" — ${step.thought.take(120)}")
+                    if (sanitizedInput.isNotBlank()) append(": ${sanitizedInput.take(120)}")
+                    else if (sanitizedThought.isNotBlank()) append(" — ${sanitizedThought.take(120)}")
                 }
             }
 
@@ -486,7 +400,7 @@ object ArtemisTraceToSkillCompiler {
             SkillCategory.PHONE_CONTROL
         }
 
-        return SkillRecorderEngine.withCompiledMarkdown(
+        val compiled = SkillRecorderEngine.withCompiledMarkdown(
             RecordedSkill(
                 id = skillId,
                 slug = SkillRecorderEngine.slugify("artemis-$shortTitle"),
@@ -504,6 +418,7 @@ object ArtemisTraceToSkillCompiler {
                 updatedAt = SkillRecorderEngine.nowStamp()
             )
         )
+        return ArtemisPrivacyInspector.sanitizeSkillIfNeeded(compiled).first
     }
 
     fun defaultMissionPresets(): List<ArtemisMissionPreset> = listOf(

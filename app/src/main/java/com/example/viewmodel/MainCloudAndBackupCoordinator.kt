@@ -93,7 +93,10 @@ internal class MainCloudAndBackupCoordinator(
     private fun buildWorkspaceContextForGemini(): String {
         val snap = _uiState.value
         val activeProject = snap.projects.firstOrNull { it.id == snap.activeProjectId } ?: snap.projects.firstOrNull()
-        val recentNotes = snap.obsidianNotes.take(4).joinToString("\n") { "- ${it.title} (${it.folder})" }
+        val scopedSnapshot = activeProject?.let {
+            com.example.core.ProjectContextEngine.buildSnapshot(snap, projectId = it.id)
+        }
+        val recentNotes = (scopedSnapshot?.relatedVaultNotes ?: emptyList()).take(4).joinToString("\n") { "- ${it.title} (${it.folder})" }
         val recentMcp = snap.steroidsMcpToolCallHistory.take(4).joinToString("\n") { "- ${it.toolName}: ${it.targetPathOrQuery}" }
         return buildString {
             appendLine("Active Project: ${activeProject?.name ?: "DEVEN"} (${activeProject?.tasks?.size ?: 0} tasks)")

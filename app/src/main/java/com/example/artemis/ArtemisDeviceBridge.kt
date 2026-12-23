@@ -171,15 +171,22 @@ class AndroidArtemisDeviceBridge(
                     noServiceResult("TYPE_TEXT")
                 } else {
                     val text = plan.inputText
-                    AccessibilityController.copyToSystemClipboard("Artemis Input", text)
                     val element = plan.targetElementId?.let { id ->
                         lastObservation.elements.firstOrNull { it.elementId == id }
                     }
-                    val (ok, detail) = service.typeIntoArtemisElement(plan.targetElementId, text)
+                    val isSensitivePayload = element?.isPassword == true ||
+                        ArtemisSecretRedactor.containsSensitiveSecret(text) ||
+                        ArtemisSecretRedactor.isLikelyOtpOnly(text) ||
+                        lastObservation.elements.any { it.isPassword }
+                    val (ok, detail) = service.typeIntoArtemisElement(
+                        elementId = plan.targetElementId,
+                        text = text,
+                        allowClipboardFallback = !isSensitivePayload
+                    )
                     ArtemisActionExecutionResult(
                         succeeded = ok,
-                        detailFa = if (ok) "متن (${text.length} کاراکتر) در «${element?.displayLabel ?: "فیلد ورودی"}» نوشته شد [$detail]." else "تایپ متن در فیلد انجام نشد [$detail].",
-                        detailEn = if (ok) "Typed ${text.length} chars into '${element?.displayLabel ?: "input field"}' [$detail]." else "Failed to type text [$detail].",
+                        detailFa = if (ok) "متن (${text.length} کاراکتر) بدون نشت به کلیپ‌بورد در «${element?.displayLabel ?: "فیلد ورودی"}» نوشته شد [$detail]." else "تایپ متن در فیلد انجام نشد [$detail].",
+                        detailEn = if (ok) "Typed ${text.length} chars directly into '${element?.displayLabel ?: "input field"}' without clipboard retention [$detail]." else "Failed to type text [$detail].",
                         targetLabel = element?.displayLabel ?: "Input Field"
                     )
                 }
@@ -266,17 +273,12 @@ class AndroidArtemisDeviceBridge(
 
             ArtemisActionType.READ_EXTRACT -> {
                 val extracted = plan.extractedResult.ifBlank {
-                    lastObservation.visibleTextSummary.ifBlank {
-                        AccessibilityController.readFromSystemClipboard()
-                    }
-                }
-                if (extracted.isNotBlank()) {
-                    AccessibilityController.copyToSystemClipboard("Artemis Extracted", extracted)
+                    lastObservation.visibleTextSummary
                 }
                 ArtemisActionExecutionResult(
                     succeeded = extracted.isNotBlank(),
-                    detailFa = if (extracted.isNotBlank()) "متن صفحه (${extracted.length} کاراکتر) با موفقیت استخراج شد." else "متن قابل استخراجی روی صفحه یافت نشد.",
-                    detailEn = if (extracted.isNotBlank()) "Extracted ${extracted.length} chars from active screen." else "No readable text found on screen.",
+                    detailFa = if (extracted.isNotBlank()) "متن صفحه (${extracted.length} کاراکتر) بدون ذخیره در کلیپ‌بورد سیستم استخراج شد." else "متن قابل استخراجی روی صفحه یافت نشد.",
+                    detailEn = if (extracted.isNotBlank()) "Extracted ${extracted.length} chars from active screen without copying to clipboard." else "No readable text found on screen.",
                     targetLabel = lastObservation.packageName.ifBlank { "SCREEN_TEXT" },
                     extractedText = extracted
                 )

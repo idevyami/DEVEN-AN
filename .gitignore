@@ -1,3 +1,28 @@
+# Gradle caches & build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+.build-outputs/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local environment & private signing credentials
+local.properties
+.env
+.env.local
+*.jks
+*.keystore
+!debug.keystore.base64
+
+# IDE & OS artifacts
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
 
 # Firebase emulator debug logs
 *-debug.log

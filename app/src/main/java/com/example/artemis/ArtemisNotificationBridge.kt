@@ -28,6 +28,8 @@ object ArtemisNotificationBridge {
     const val ACTION_APPROVE_STEP = "com.example.action.ARTEMIS_APPROVE_STEP"
     const val ACTION_REJECT_STEP = "com.example.action.ARTEMIS_REJECT_STEP"
     const val ACTION_STOP_MISSION = "com.example.action.ARTEMIS_STOP_MISSION"
+    const val EXTRA_SESSION_ID = "extra_artemis_session_id"
+    const val EXTRA_STEP_NUMBER = "extra_artemis_step_number"
 
     @Volatile
     var activeEngineRef: ArtemisAgentEngine? = null
@@ -135,6 +137,8 @@ object ArtemisNotificationBridge {
             9413,
             Intent(appContext, ArtemisNotificationActionReceiver::class.java).apply {
                 action = ACTION_APPROVE_STEP
+                putExtra(EXTRA_SESSION_ID, pending.sessionId)
+                putExtra(EXTRA_STEP_NUMBER, pending.stepNumber)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -144,6 +148,8 @@ object ArtemisNotificationBridge {
             9414,
             Intent(appContext, ArtemisNotificationActionReceiver::class.java).apply {
                 action = ACTION_REJECT_STEP
+                putExtra(EXTRA_SESSION_ID, pending.sessionId)
+                putExtra(EXTRA_STEP_NUMBER, pending.stepNumber)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -210,12 +216,22 @@ object ArtemisNotificationBridge {
 class ArtemisNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val engine = ArtemisNotificationBridge.activeEngineRef ?: return
+        val sessionIdExtra = intent?.getStringExtra(ArtemisNotificationBridge.EXTRA_SESSION_ID)
+        val stepNumberExtra = intent?.getIntExtra(ArtemisNotificationBridge.EXTRA_STEP_NUMBER, -1) ?: -1
         when (intent?.action) {
             ArtemisNotificationBridge.ACTION_APPROVE_STEP -> {
-                engine.resolvePendingApproval(ArtemisApprovalDecision.APPROVE_ONCE)
+                engine.resolvePendingApproval(
+                    decision = ArtemisApprovalDecision.APPROVE_ONCE,
+                    expectedSessionId = sessionIdExtra,
+                    expectedStepNumber = stepNumberExtra.takeIf { it > 0 }
+                )
             }
             ArtemisNotificationBridge.ACTION_REJECT_STEP -> {
-                engine.resolvePendingApproval(ArtemisApprovalDecision.REJECT_AND_REPLAN)
+                engine.resolvePendingApproval(
+                    decision = ArtemisApprovalDecision.REJECT_AND_REPLAN,
+                    expectedSessionId = sessionIdExtra,
+                    expectedStepNumber = stepNumberExtra.takeIf { it > 0 }
+                )
             }
             ArtemisNotificationBridge.ACTION_STOP_MISSION -> {
                 engine.stopMission()

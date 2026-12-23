@@ -6,10 +6,14 @@ import com.example.automation.AccessibilityController
 import com.example.automation.AccessibilityController.ExtractedResponseOrigin
 import com.example.automation.TeachModeRegistry
 import com.example.cloud.BackgroundThinkingAiResult
+import com.example.core.AgentLifecycleState
 import com.example.core.DevenEventSeverity
 import com.example.core.DevenSystemEventBus
 import com.example.core.DevenSystemEventType
 import com.example.core.ProjectContextEngine
+import com.example.core.UnifiedAgentRuntime
+import com.example.core.UnifiedApprovalEngine
+import com.example.core.UnifiedApprovalStatus
 import com.example.data.DevenPersistenceManager
 import com.example.mcp.UnifiedMcpGateway
 import com.example.models.AutomationStageState
@@ -58,6 +62,8 @@ internal class MainWorkflowAndGovernanceCoordinator(
     private var nodeGraphJob: Job? = null
     private var autopilotJob: Job? = null
     internal var backgroundThinkingJob: Job? = null
+    private var activeWorkflowCorrId: String = ""
+    private var activeWorkflowTicketId: String? = null
     internal val backgroundProposalPayloads = mutableMapOf<String, BackgroundThinkingAiResult>()
 
     fun cancelJobs() {
@@ -89,7 +95,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
         nodeGraphJob = vm.vmScope.launch {
             vm.livePipelineCoordinator.setWorkflowLiveError(null)
             val nodes = _uiState.value.executableWorkflowNodes
-            val corrId = "corr_wf_exec_${(1000..9999).random()}"
+            val corrId = if (startIndex == 0 || activeWorkflowCorrId.isBlank()) {
+                "corr_wf_exec_${(1000..9999).random()}".also { activeWorkflowCorrId = it }
+            } else {
+                activeWorkflowCorrId
+            }
+            val workflowProjectId = _uiState.value.activeProjectId.takeIf { it.isNotBlank() }
+            trackRuntime("workflow", AgentLifecycleState.RUNNING, workflowProjectId, corrId, persist = false)
             val (sharedVaultContext, _) = vm.livePipelineCoordinator.buildSharedVaultContextPack(
                 query = _uiState.value.councilTopic,
                 maxChars = 1600
@@ -113,11 +125,27 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     (policy == WorkflowExecutionPolicyMode.PAUSE_FOR_REVIEW && currentNode.status != WorkflowNodeExecutionStatus.APPROVED && index > startIndex)
 
                 if (needsGateStop) {
+                    val ticket = UnifiedApprovalEngine.openTicket(
+                        correlationId = corrId,
+                        agentId = "workflow",
+                        sessionId = corrId,
+                        stepId = currentNode.id,
+                        projectId = workflowProjectId,
+                        summaryFa = "دروازه تأیید گردش‌کار: ${currentNode.titleFa}",
+                        summaryEn = "Workflow approval gate: ${currentNode.titleEn}",
+                        reasonFa = "گردش‌کار در گره «${currentNode.titleFa}» منتظر تأیید انسانی است.",
+                        reasonEn = "Workflow paused at '${currentNode.titleEn}' awaiting human approval."
+                    )
+                    activeWorkflowTicketId = ticket.approvalId
+                    trackRuntime("workflow", AgentLifecycleState.AWAITING_APPROVAL, workflowProjectId, corrId, persist = false)
                     DevenSystemEventBus.emit(
                         type = DevenSystemEventType.APPROVAL_REQUIRED,
                         severity = DevenEventSeverity.WARNING,
                         source = "WorkflowGraphEngine",
                         projectId = _uiState.value.activeProjectId,
+                        correlationId = corrId,
+                        taskId = currentNode.id,
+                        agentId = "workflow",
                         messageFa = "گردش‌کار در گره «${currentNode.titleFa}» برای تأیید انسانی متوقف شد.",
                         messageEn = "Workflow paused at '${currentNode.titleEn}' awaiting human approval."
                     )
@@ -137,6 +165,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                             }
                         )
                     }
+                    DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
                     return@launch
                 }
 
@@ -145,7 +174,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     ?: snap.projects.firstOrNull()
                     ?: return@launch
                 val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProj.id)?.relatedMemories
-                    ?: snap.memories
+                    ?: emptyList()
                 val nowStr = vm.timeFormat.format(Date())
                 val nodeStartMs = System.currentTimeMillis()
 
@@ -330,6 +359,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                             lastStatusBanner = errMsg
                         )
                     }
+                    trackRuntime("workflow", AgentLifecycleState.FAILED, activeProj.id, corrId)
                     return@launch
                 }
 
@@ -395,6 +425,8 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 )
             }
 
+            trackRuntime("workflow", AgentLifecycleState.COMPLETED, workflowProjectId, corrId)
+
             vm.livePipelineCoordinator.publishOutputToSharedVaultPipeline(
                 sourceSubsystem = "WORKFLOW_DAG",
                 title = "Workflow DAG: ${_uiState.value.councilTopic.take(38)}",
@@ -430,6 +462,16 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     "Human Approval Checkpoint approved; resuming downstream nodes..."
                 }
             )
+        }
+        val ticketId = activeWorkflowTicketId
+        if (ticketId != null && activeWorkflowCorrId.isNotBlank()) {
+            UnifiedApprovalEngine.resolveTicket(
+                approvalId = ticketId,
+                decision = UnifiedApprovalStatus.APPROVED_ONCE,
+                expectedSessionId = activeWorkflowCorrId,
+                expectedStepId = nodeId
+            )
+            activeWorkflowTicketId = null
         }
         runWorkflowNodesFromIndex(gateIndex + 1)
     }
@@ -1179,8 +1221,10 @@ internal class MainWorkflowAndGovernanceCoordinator(
         val activeProject = snap.projects.firstOrNull { it.id == snap.activeProjectId }
             ?: snap.projects.firstOrNull()
             ?: return
-        val injectedMemories = snap.memories.filter { snap.selectedContextMemoryIds.contains(it.id) }
-            .ifEmpty { snap.memories }
+        val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProject.id)?.relatedMemories
+            ?: emptyList()
+        val injectedMemories = scopedMemories.filter { snap.selectedContextMemoryIds.contains(it.id) }
+            .ifEmpty { scopedMemories }
 
         val councilTraceabilityBlock = buildString {
             appendLine("Goal: ${snap.councilTopic}")
@@ -1210,6 +1254,16 @@ internal class MainWorkflowAndGovernanceCoordinator(
             versionTag = "v1.${snap.compiledPrompts.size + 1}-council"
         )
 
+        UnifiedAgentRuntime.sendAgentMessage(
+            correlationId = corrId,
+            projectId = activeProject.id,
+            fromAgentId = "council",
+            toAgentId = "forge",
+            subject = "Compile council findings to Forge prompt",
+            body = "${snap.councilPhases.size} phases -> ${snap.selectedTargetAgent.displayName}"
+        )
+        trackRuntime("forge", AgentLifecycleState.RUNNING, activeProject.id, corrId, persist = false)
+
         recordObservabilityEvent(
             correlationId = corrId,
             category = ObservabilityEventCategory.COUNCIL_AUTOPILOT,
@@ -1236,6 +1290,20 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     "Compiled 9-App Council findings with full provenance into ${state.selectedTargetAgent.displayName} prompt."
                 }
             )
+        }
+        trackRuntime("forge", AgentLifecycleState.COMPLETED, activeProject.id, corrId)
+    }
+
+    private fun trackRuntime(
+        agentId: String,
+        nextState: AgentLifecycleState,
+        projectId: String?,
+        correlationId: String?,
+        persist: Boolean = true
+    ) {
+        UnifiedAgentRuntime.transitionLifecycle(agentId, nextState, projectId, correlationId)
+        if (persist) {
+            DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
         }
     }
 

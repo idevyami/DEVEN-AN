@@ -91,6 +91,23 @@ object AccessibilityController {
         }
     }
 
+    fun clearSystemClipboardIfMatches(expectedLabel: String) {
+        val ctx = appContext() ?: return
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            val currentLabel = cm.primaryClipDescription?.label?.toString()
+            if (currentLabel == expectedLabel) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("AccessibilityCtrl", "Failed to clear ephemeral clipboard entry", e)
+        }
+    }
+
     fun launchAiAppWithPrompt(
         context: Context,
         profile: InstalledAiAppProfile,

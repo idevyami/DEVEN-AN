@@ -268,6 +268,7 @@ class DevenWave9ArtemisAgentTest {
                 postActionDelayMsProvider = { 0L }
             )
 
+            engine.setAutoSaveAsSkill(true)
             engine.startMission(
                 goal = "Ask ChatGPT about Jetpack Compose MVI",
                 origin = ArtemisOriginSource.ARTEMIS_SCREEN
@@ -422,6 +423,9 @@ class DevenWave9ArtemisAgentTest {
             deviceController = fakeDevice,
             postActionDelayMs = 0L
         )
+
+        // Wave 39 defaults autoSaveAsSkill to false for privacy; explicitly opt in for auto-promotion test
+        vm.setArtemisAutoSaveAsSkill(true)
 
         // 1. Nexus Console /artemis slash command
         vm.sendConsoleDirective("/artemis Inspect Android battery health")
