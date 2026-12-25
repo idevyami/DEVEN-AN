@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.example.NexusApplication
 import com.example.models.AiProviderRegistryEntry
@@ -62,6 +63,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.example.models.DevenDateFormats
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -85,16 +90,29 @@ enum class PersistenceWriteStatus {
     FAILED
 }
 
+/**
+ * Result of a persistence write operation.
+ * - [requestedCount]: number of file items requested.
+ * - [succeededCount]: number of file items confirmed atomically written to disk.
+ * - [failedCount]: number of file items that failed to write (0 when [PersistenceWriteStatus.QUEUED]).
+ * - [metadataRequired] / [metadataSucceeded] / [metadataError]: explicit accounting for the
+ *   accompanying SharedPreferences index/metadata commit, kept separate from file counts.
+ */
 data class PersistenceWriteResult(
     val status: PersistenceWriteStatus,
     val requestedCount: Int,
     val succeededCount: Int,
     val failedCount: Int,
     val failedItems: List<String> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val metadataRequired: Boolean = false,
+    val metadataSucceeded: Boolean = true,
+    val metadataError: String? = null
 ) {
     val isFullySucceeded: Boolean
-        get() = status == PersistenceWriteStatus.COMPLETED && failedCount == 0
+        get() = status == PersistenceWriteStatus.COMPLETED &&
+            failedCount == 0 &&
+            (!metadataRequired || metadataSucceeded)
 }
 
 /**
@@ -105,6 +123,7 @@ data class PersistenceWriteResult(
 object DevenPersistenceManager {
 
     private const val TAG = "DevenPersistence"
+    private const val MAX_FILE_RETRY_ATTEMPTS = 3
 
     @Volatile
     var onPersistenceError: ((String) -> Unit)? = null
@@ -117,8 +136,25 @@ object DevenPersistenceManager {
     var lastNotebookLmWriteResult: PersistenceWriteResult? = null
         private set
 
+    // In-memory only retry snapshots (not process-death durable); guarded by monotonic generation
+    // so an older failed write can never overwrite newer data.
     @Volatile
-    private var lastFailedObsidianVaultNotes: List<ObsidianVaultNote>? = null
+    private var lastFailedObsidianVaultNotes: Pair<Long, List<ObsidianVaultNote>>? = null
+    private val obsidianVaultRetryAttempts = AtomicLong(0L)
+    private val obsidianVaultGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var lastFailedNotebookLmBundles: Pair<Long, List<NotebookLmSourceBundle>>? = null
+    private val notebookLmRetryAttempts = AtomicLong(0L)
+    private val notebookLmGeneration = AtomicLong(0L)
+
+    private val runtimeSnapshotVersionCounter = AtomicLong(0L)
+    private val lastCommittedRuntimeSnapshotVersion = AtomicLong(0L)
+
+    // Internal test seams (always null in production).
+    internal var atomicReplaceOverride: ((tmp: File, target: File) -> Boolean)? = null
+    internal var obsidianMetadataCommitOverride: ((Context, String) -> Boolean)? = null
+    internal var runtimeSnapshotCommitOverride: ((Context, String, Long) -> Boolean)? = null
 
     internal const val PREFS_NAME = "deven_hybrid_vault_prefs"
     internal const val PREFS_APP_SETTINGS = "deven_app_preferences"
@@ -130,6 +166,7 @@ object DevenPersistenceManager {
     private const val KEY_OBSERVABILITY_AUDIT_JSON = "saved_observability_events_json"
     private const val KEY_SAVED_SYSTEM_EVENT_BUS_JSON = "saved_system_event_bus_json"
     private const val KEY_SAVED_RUNTIME_SNAPSHOT_JSON = "saved_unified_runtime_snapshot_json"
+    private const val KEY_SAVED_RUNTIME_SNAPSHOT_VERSION = "saved_unified_runtime_snapshot_version"
     private const val KEY_SAVED_PROJECTS_JSON = "saved_workspace_projects_json"
     private const val KEY_SAVED_MEMORIES_JSON = "saved_semantic_memories_json"
     private const val KEY_SAVED_PROMPTS_JSON = "saved_compiled_prompts_json"
@@ -170,7 +207,11 @@ object DevenPersistenceManager {
     private val SAFE_VAULT_TITLE_REGEX = Regex("[^a-zA-Z0-9آ-ی_\\-]")
     private val SAFE_ASCII_ID_REGEX = Regex("[^a-zA-Z0-9_\\-]")
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private data class PendingWrite(val generation: Long, val action: () -> Unit)
+    private data class PendingWrite(
+        val generation: Long,
+        val action: () -> Unit,
+        val onSuperseded: (() -> Unit)? = null
+    )
 
     private val queueLock = Any()
     private val pendingWriteJobs = ConcurrentHashMap<String, Job>()
@@ -186,19 +227,25 @@ object DevenPersistenceManager {
 
     fun pendingWriteCount(): Int = pendingWriteActions.size
 
-    private fun enqueueDebouncedWrite(key: String, writeAction: () -> Unit) {
+    private fun enqueueDebouncedWrite(
+        key: String,
+        onSuperseded: (() -> Unit)? = null,
+        writeAction: () -> Unit
+    ) {
         val gen: Long
         val previousJob: Job?
+        val supersededWrite: PendingWrite?
         synchronized(queueLock) {
             gen = generationFor(key).incrementAndGet()
             previousJob = pendingWriteJobs.remove(key)
-            if (!asyncDebounceEnabled) {
+            supersededWrite = if (!asyncDebounceEnabled) {
                 pendingWriteActions.remove(key)
             } else {
-                pendingWriteActions[key] = PendingWrite(gen, writeAction)
+                pendingWriteActions.put(key, PendingWrite(gen, writeAction, onSuperseded))
             }
         }
         previousJob?.cancel()
+        supersededWrite?.onSuperseded?.invoke()
         if (!asyncDebounceEnabled) {
             synchronized(lockFor(key)) {
                 if (generationFor(key).get() == gen) {
@@ -297,23 +344,86 @@ object DevenPersistenceManager {
         return "$base.md"
     }
 
-    private fun writeTextAtomically(target: File, content: String) {
-        val parent = target.parentFile ?: throw IllegalStateException("Missing parent directory for ${target.name}")
+    private fun isSymbolicLinkCompat(file: File): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Files.isSymbolicLink(file.toPath())
+            } else {
+                val parentCanonical = file.parentFile?.canonicalPath ?: return true
+                val expectedCanonical = File(parentCanonical, file.name).path
+                file.canonicalPath != expectedCanonical
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed symlink check for ${file.name}", e)
+            true
+        }
+    }
+
+    private fun validateDestinationWithinDir(baseDir: File, target: File) {
+        val canonicalBase = baseDir.canonicalFile
+        if (!canonicalBase.isDirectory) {
+            throw IllegalStateException("Destination directory unavailable: ${baseDir.name}")
+        }
+        val parentCanonical = target.parentFile?.canonicalFile
+            ?: throw SecurityException("Missing parent directory for ${target.name}")
+        if (parentCanonical.path != canonicalBase.path) {
+            throw SecurityException("Rejected out-of-directory target parent: ${target.name}")
+        }
+        if (isSymbolicLinkCompat(target)) {
+            throw SecurityException("Rejected symlink destination: ${target.name}")
+        }
+        val targetCanonical = target.canonicalFile
+        if (targetCanonical.parentFile?.path != canonicalBase.path) {
+            throw SecurityException("Rejected escaped canonical target: ${target.name}")
+        }
         if (target.isDirectory) {
             throw IllegalStateException("Target path is a directory: ${target.name}")
         }
-        val tmp = File(parent, "${target.name}.tmp")
+    }
+
+    /**
+     * Writes [content] to [target] strictly inside [baseDir] using a unique same-directory
+     * temporary file, explicit fsync before replacement, and genuine atomic replacement
+     * ([StandardCopyOption.ATOMIC_MOVE] on API 26+, POSIX same-dir rename on API 24–25).
+     * Never falls back to destructive direct overwrite of [target].
+     */
+    internal fun writeTextAtomically(baseDir: File, target: File, content: String) {
+        validateDestinationWithinDir(baseDir, target)
+        val parent = target.parentFile
+            ?: throw IllegalStateException("Missing parent directory for ${target.name}")
+        val tmp = File.createTempFile(".${target.name}.", ".tmp", parent)
         try {
-            tmp.writeText(content)
-            if (!tmp.renameTo(target)) {
-                if (target.isDirectory) {
-                    throw IllegalStateException("Target path is a directory: ${target.name}")
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            // Re-validate immediately before swap to reduce TOCTOU window.
+            validateDestinationWithinDir(baseDir, target)
+            val override = atomicReplaceOverride
+            if (override != null) {
+                if (!override(tmp, target)) {
+                    throw IllegalStateException("Atomic replacement failed for ${target.name}")
                 }
-                target.writeText(content)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (e: AtomicMoveNotSupportedException) {
+                    throw IllegalStateException("Atomic replacement unsupported for ${target.name}", e)
+                }
+            } else {
+                if (!tmp.renameTo(target)) {
+                    throw IllegalStateException("Atomic rename failed for ${target.name}")
+                }
             }
         } finally {
-            if (tmp.exists()) {
-                tmp.delete()
+            if (tmp.exists() && !tmp.delete()) {
+                Log.w(TAG, "Failed to remove temporary file: ${tmp.name}")
             }
         }
     }
@@ -374,7 +484,7 @@ object DevenPersistenceManager {
                     appendLine()
                     appendLine(note.markdownBody.trim())
                 }
-                writeTextAtomically(file, fullContent)
+                writeTextAtomically(vaultDir, file, fullContent)
             }
             if (result.isSuccess) {
                 writtenCount++
@@ -388,10 +498,11 @@ object DevenPersistenceManager {
             }
         }
 
-        // Clean up orphaned .md files strictly inside obsidian_vault/
+        // Clean up orphaned .md files strictly inside obsidian_vault/ (never follow symlinks)
         runCatching {
             vaultDir.listFiles()?.forEach { child ->
-                if (child.isFile &&
+                if (!isSymbolicLinkCompat(child) &&
+                    child.isFile &&
                     child.extension.equals("md", ignoreCase = true) &&
                     child.parentFile?.canonicalPath == canonicalDir &&
                     !expectedFileNames.contains(child.name)
@@ -431,50 +542,72 @@ object DevenPersistenceManager {
 
     private fun performObsidianVaultWriteNow(
         ctx: Context,
-        snapshot: List<ObsidianVaultNote>
+        snapshot: List<ObsidianVaultNote>,
+        generation: Long
     ): PersistenceWriteResult {
         val vaultDir = File(ctx.filesDir, "obsidian_vault")
         val fileResult = syncObsidianVaultMarkdownFilesDetailed(vaultDir, snapshot)
+        val encodedJson = DevenJsonSerializationCodec.obsidianNotesToJsonArray(snapshot).toString()
         val prefsResult = runCatching {
-            val committed = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_CUSTOM_NOTES_JSON, DevenJsonSerializationCodec.obsidianNotesToJsonArray(snapshot).toString())
-                .commit()
+            val committed = obsidianMetadataCommitOverride?.invoke(ctx, encodedJson)
+                ?: ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_CUSTOM_NOTES_JSON, encodedJson)
+                    .commit()
             if (!committed) {
                 throw IllegalStateException("SharedPreferences commit returned false for obsidian notes")
             }
         }
-        val finalResult = if (prefsResult.isFailure) {
+        val metadataOk = prefsResult.isSuccess
+        val metadataErr = if (!metadataOk) {
             val err = prefsResult.exceptionOrNull()
             Log.w(TAG, "Failed to persist obsidian notes metadata to SharedPreferences", err)
-            val status = if (fileResult.succeededCount > 0) PersistenceWriteStatus.PARTIAL else PersistenceWriteStatus.FAILED
-            fileResult.copy(
-                status = status,
-                errorMessage = fileResult.errorMessage ?: err?.message ?: "Metadata write failed"
-            )
+            err?.message ?: "Metadata commit failed"
         } else {
-            fileResult
+            null
         }
-        lastObsidianVaultWriteResult = finalResult
-        if (!finalResult.isFullySucceeded) {
-            lastFailedObsidianVaultNotes = snapshot
-            onPersistenceError?.invoke("obsidian_vault_write")
-        } else {
-            lastFailedObsidianVaultNotes = null
+        val finalStatus = when {
+            fileResult.failedCount == 0 && metadataOk -> PersistenceWriteStatus.COMPLETED
+            fileResult.succeededCount > 0 || (snapshot.isNotEmpty() && metadataOk) -> PersistenceWriteStatus.PARTIAL
+            else -> PersistenceWriteStatus.FAILED
+        }
+        val finalResult = fileResult.copy(
+            status = finalStatus,
+            metadataRequired = true,
+            metadataSucceeded = metadataOk,
+            metadataError = metadataErr,
+            errorMessage = fileResult.errorMessage ?: metadataErr
+        )
+        // Only update latest status/retry candidate if this generation has not been superseded.
+        if (generation >= obsidianVaultGeneration.get()) {
+            lastObsidianVaultWriteResult = finalResult
+            if (!finalResult.isFullySucceeded) {
+                lastFailedObsidianVaultNotes = generation to snapshot
+                onPersistenceError?.invoke("obsidian_vault_write")
+            } else {
+                lastFailedObsidianVaultNotes = null
+                obsidianVaultRetryAttempts.set(0L)
+            }
         }
         return finalResult
     }
 
     fun writeObsidianVaultFilesDetailed(notes: List<ObsidianVaultNote>): PersistenceWriteResult {
+        val generation = obsidianVaultGeneration.incrementAndGet()
+        obsidianVaultRetryAttempts.set(0L)
         val ctx = appContext() ?: return PersistenceWriteResult(
             status = PersistenceWriteStatus.FAILED,
             requestedCount = notes.size,
             succeededCount = 0,
             failedCount = notes.size,
             failedItems = notes.map { it.id },
-            errorMessage = "Application context unavailable"
+            errorMessage = "Application context unavailable",
+            metadataRequired = true,
+            metadataSucceeded = false,
+            metadataError = "Application context unavailable"
         ).also {
             lastObsidianVaultWriteResult = it
+            lastFailedObsidianVaultNotes = generation to notes.toList()
             onPersistenceError?.invoke("obsidian_vault_write")
         }
         val snapshot = notes.toList()
@@ -487,27 +620,43 @@ object DevenPersistenceManager {
             }
             previousJob?.cancel()
             return synchronized(lockFor(KEY_CUSTOM_NOTES_JSON)) {
-                performObsidianVaultWriteNow(ctx, snapshot)
+                performObsidianVaultWriteNow(ctx, snapshot, generation)
             }
         }
         enqueueDebouncedWrite(KEY_CUSTOM_NOTES_JSON) {
-            performObsidianVaultWriteNow(ctx, snapshot)
+            performObsidianVaultWriteNow(ctx, snapshot, generation)
         }
         return PersistenceWriteResult(
             status = PersistenceWriteStatus.QUEUED,
             requestedCount = snapshot.size,
             succeededCount = 0,
-            failedCount = 0
+            failedCount = 0,
+            metadataRequired = true,
+            metadataSucceeded = false
         ).also {
             lastObsidianVaultWriteResult = it
         }
     }
 
+    /**
+     * Retries the most recent failed Obsidian Vault write up to [MAX_FILE_RETRY_ATTEMPTS] times.
+     * Refuses to retry if a newer write generation has superseded the failed snapshot.
+     * Note: retry state is held in memory only and is not durable across process death.
+     */
     fun retryLastFailedVaultWrite(): PersistenceWriteResult? {
         val ctx = appContext() ?: return null
-        val pending = lastFailedObsidianVaultNotes ?: return null
+        val (failedGen, pending) = lastFailedObsidianVaultNotes ?: return null
+        if (failedGen < obsidianVaultGeneration.get()) {
+            lastFailedObsidianVaultNotes = null
+            return null
+        }
+        if (obsidianVaultRetryAttempts.get() >= MAX_FILE_RETRY_ATTEMPTS) {
+            return lastObsidianVaultWriteResult
+        }
+        obsidianVaultRetryAttempts.incrementAndGet()
         return synchronized(lockFor(KEY_CUSTOM_NOTES_JSON)) {
-            performObsidianVaultWriteNow(ctx, pending)
+            if (failedGen < obsidianVaultGeneration.get()) return@synchronized null
+            performObsidianVaultWriteNow(ctx, pending, failedGen)
         }
     }
 
@@ -577,7 +726,7 @@ object DevenPersistenceManager {
                 if (target.parentFile?.canonicalPath != canonicalDir) {
                     throw SecurityException("Rejected out-of-bundle path: ${target.name}")
                 }
-                writeTextAtomically(target, bundle.compiledDocument)
+                writeTextAtomically(bundleDir, target, bundle.compiledDocument)
             }
             if (result.isSuccess) {
                 succeededCount++
@@ -607,6 +756,8 @@ object DevenPersistenceManager {
     }
 
     fun writeNotebookLmBundleFilesDetailed(bundles: List<NotebookLmSourceBundle>): PersistenceWriteResult {
+        val generation = notebookLmGeneration.incrementAndGet()
+        notebookLmRetryAttempts.set(0L)
         val ctx = appContext() ?: return PersistenceWriteResult(
             status = PersistenceWriteStatus.FAILED,
             requestedCount = bundles.size,
@@ -616,6 +767,7 @@ object DevenPersistenceManager {
             errorMessage = "Application context unavailable"
         ).also {
             lastNotebookLmWriteResult = it
+            lastFailedNotebookLmBundles = generation to bundles.toList()
             onPersistenceError?.invoke("notebooklm_bundle_write")
         }
         val snapshot = bundles.toList()
@@ -633,9 +785,54 @@ object DevenPersistenceManager {
                 errorMessage = e.message ?: "NotebookLM bundle write failed"
             )
         }
-        lastNotebookLmWriteResult = result
-        if (!result.isFullySucceeded) {
-            onPersistenceError?.invoke("notebooklm_bundle_write")
+        if (generation >= notebookLmGeneration.get()) {
+            lastNotebookLmWriteResult = result
+            if (!result.isFullySucceeded) {
+                lastFailedNotebookLmBundles = generation to snapshot
+                onPersistenceError?.invoke("notebooklm_bundle_write")
+            } else {
+                lastFailedNotebookLmBundles = null
+                notebookLmRetryAttempts.set(0L)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Retries the most recent failed NotebookLM bundle write up to [MAX_FILE_RETRY_ATTEMPTS] times.
+     * In-memory retry state only; refuses stale retries superseded by newer writes.
+     */
+    fun retryLastFailedNotebookLmWrite(): PersistenceWriteResult? {
+        val ctx = appContext() ?: return null
+        val (failedGen, pending) = lastFailedNotebookLmBundles ?: return null
+        if (failedGen < notebookLmGeneration.get()) {
+            lastFailedNotebookLmBundles = null
+            return null
+        }
+        if (notebookLmRetryAttempts.get() >= MAX_FILE_RETRY_ATTEMPTS) {
+            return lastNotebookLmWriteResult
+        }
+        notebookLmRetryAttempts.incrementAndGet()
+        val result = try {
+            val bundleDir = File(ctx.filesDir, "notebooklm_bundles")
+            writeNotebookLmBundleFilesToDir(bundleDir, pending)
+        } catch (e: Exception) {
+            Log.w(TAG, "Retry failed for NotebookLM bundle files", e)
+            PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = pending.size,
+                succeededCount = 0,
+                failedCount = pending.size,
+                failedItems = pending.map { it.id },
+                errorMessage = e.message ?: "NotebookLM bundle retry failed"
+            )
+        }
+        if (failedGen >= notebookLmGeneration.get()) {
+            lastNotebookLmWriteResult = result
+            if (result.isFullySucceeded) {
+                lastFailedNotebookLmBundles = null
+                notebookLmRetryAttempts.set(0L)
+            }
         }
         return result
     }
@@ -1535,14 +1732,74 @@ object DevenPersistenceManager {
         }.getOrDefault("")
     }
 
-    fun saveRuntimeSnapshotJson(rawJson: String) {
-        val ctx = appContext() ?: return
-        enqueueDebouncedWrite(KEY_SAVED_RUNTIME_SNAPSHOT_JSON) {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
-                .apply()
+    /**
+     * Persists a runtime snapshot asynchronously on [persistenceScope] using a real durable
+     * SharedPreferences `commit()` check and monotonic version guard so older writes can never
+     * overwrite newer persisted state. Invokes [onComplete] with `true` ONLY after durable commit.
+     */
+    fun saveRuntimeSnapshotJsonWithAck(
+        rawJson: String,
+        version: Long,
+        onComplete: (succeeded: Boolean, errorMessage: String?) -> Unit
+    ) {
+        val ctx = appContext()
+        if (ctx == null) {
+            onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+            onComplete(false, "Application context unavailable")
+            return
         }
+        val effectiveVersion = if (version > 0L) version else runtimeSnapshotVersionCounter.incrementAndGet()
+        enqueueDebouncedWrite(
+            key = KEY_SAVED_RUNTIME_SNAPSHOT_JSON,
+            onSuperseded = {
+                onComplete(false, "Superseded by newer runtime snapshot version")
+            }
+        ) {
+            val committed = runCatching {
+                val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val persistedVersion = maxOf(
+                    lastCommittedRuntimeSnapshotVersion.get(),
+                    sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
+                )
+                if (effectiveVersion < persistedVersion) {
+                    return@runCatching false to "Rejected stale runtime snapshot version $effectiveVersion < $persistedVersion"
+                }
+                val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
+                    ?: sp.edit()
+                        .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
+                        .putLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, effectiveVersion)
+                        .commit()
+                if (ok) {
+                    lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
+                    true to null
+                } else {
+                    false to "SharedPreferences commit returned false for runtime snapshot"
+                }
+            }.getOrElse { err ->
+                Log.w(TAG, "Failed committing runtime snapshot version=$effectiveVersion", err)
+                false to (err.message ?: err.javaClass.simpleName)
+            }
+            if (committed.first) {
+                onComplete(true, null)
+            } else {
+                onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+                onComplete(false, committed.second)
+            }
+        }
+    }
+
+    fun saveRuntimeSnapshotJson(rawJson: String) {
+        val nextVer = runtimeSnapshotVersionCounter.incrementAndGet()
+        saveRuntimeSnapshotJsonWithAck(rawJson, nextVer) { _, _ -> }
+    }
+
+    fun loadRuntimeSnapshotVersion(): Long {
+        flushPendingWriteForKey(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+        val ctx = appContext() ?: return 0L
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
+        }.getOrDefault(0L)
     }
 
     fun loadRuntimeSnapshotJson(): String {
@@ -1555,5 +1812,21 @@ object DevenPersistenceManager {
         }.onFailure { err ->
             Log.w(TAG, "Failed loading unified runtime snapshot", err)
         }.getOrDefault("")
+    }
+
+    internal fun resetWave47TestState() {
+        atomicReplaceOverride = null
+        obsidianMetadataCommitOverride = null
+        runtimeSnapshotCommitOverride = null
+        lastFailedObsidianVaultNotes = null
+        obsidianVaultRetryAttempts.set(0L)
+        obsidianVaultGeneration.set(0L)
+        lastFailedNotebookLmBundles = null
+        notebookLmRetryAttempts.set(0L)
+        notebookLmGeneration.set(0L)
+        runtimeSnapshotVersionCounter.set(0L)
+        lastCommittedRuntimeSnapshotVersion.set(0L)
+        lastObsidianVaultWriteResult = null
+        lastNotebookLmWriteResult = null
     }
 }

@@ -170,7 +170,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                             }
                         )
                     }
-                    DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
+                    UnifiedAgentRuntime.flushSnapshot()
                     return@launch
                 }
 
@@ -315,28 +315,27 @@ internal class MainWorkflowAndGovernanceCoordinator(
                     WorkflowNodeCategory.OBSIDIAN_NOTEBOOKLM_PERSIST -> {
                         val notesRes = DevenPersistenceManager.writeObsidianVaultFilesDetailed(snap.obsidianNotes)
                         val bundlesRes = DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(snap.notebookBundles)
-                        val vaultStatus = notesRes.status.name
-                        val bundleStatus = bundlesRes.status.name
-                        if (notesRes.status == com.example.data.PersistenceWriteStatus.FAILED ||
-                            bundlesRes.status == com.example.data.PersistenceWriteStatus.FAILED
-                        ) {
-                            val errDetail = listOfNotNull(notesRes.errorMessage, bundlesRes.errorMessage)
-                                .joinToString(" | ").ifBlank { "Disk write failed" }
+                        val vaultStatus = notesRes.status.name; val bundleStatus = bundlesRes.status.name
+                        val queued = notesRes.status == com.example.data.PersistenceWriteStatus.QUEUED
+                        val vaultMetaFailed = notesRes.metadataRequired && !notesRes.metadataSucceeded && !queued
+                        if (notesRes.status == com.example.data.PersistenceWriteStatus.FAILED || bundlesRes.status == com.example.data.PersistenceWriteStatus.FAILED) {
+                            val errDetail = listOfNotNull(notesRes.errorMessage, bundlesRes.errorMessage).joinToString(" | ").ifBlank { "Disk write failed" }
                             Result.failure(IllegalStateException("Persistence failed (vault=$vaultStatus, bundles=$bundleStatus): $errDetail"))
                         } else {
-                            val confirmedWrites = notesRes.succeededCount + bundlesRes.succeededCount
-                            DevenPersistenceManager.recordHybridTierSync(confirmedWrites + snap.memories.size)
-                            val faMsg = if (notesRes.status == com.example.data.PersistenceWriteStatus.QUEUED) {
+                            DevenPersistenceManager.recordHybridTierSync(notesRes.succeededCount + bundlesRes.succeededCount + snap.memories.size)
+                            val metaNoteFa = if (vaultMetaFailed) " (هشدار: ذخیره فراداده ناموفق)" else ""
+                            val metaNoteEn = if (vaultMetaFailed) " (warning: metadata commit failed)" else ""
+                            val faMsg = if (queued) {
                                 "[$nowStr] همگام‌سازی ${notesRes.requestedCount} یادداشت در صف نوشتن دیسک قرار گرفت ($vaultStatus) و ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} بسته NotebookLM نوشته شد ($bundleStatus)."
                             } else {
-                                "[$nowStr] ${notesRes.succeededCount}/${notesRes.requestedCount} یادداشت Obsidian ($vaultStatus) و ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} بسته NotebookLM ($bundleStatus) روی حافظه دستگاه ذخیره شدند."
+                                "[$nowStr] ${notesRes.succeededCount}/${notesRes.requestedCount} یادداشت Obsidian ($vaultStatus)$metaNoteFa و ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} بسته NotebookLM ($bundleStatus) روی حافظه دستگاه ذخیره شدند."
                             }
-                            val enMsg = if (notesRes.status == com.example.data.PersistenceWriteStatus.QUEUED) {
+                            val enMsg = if (queued) {
                                 "[$nowStr] Queued ${notesRes.requestedCount} Obsidian notes for disk write ($vaultStatus); wrote ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} NotebookLM bundles ($bundleStatus)."
                             } else {
-                                "[$nowStr] Persisted ${notesRes.succeededCount}/${notesRes.requestedCount} Obsidian notes ($vaultStatus) and ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} NotebookLM bundles ($bundleStatus)."
+                                "[$nowStr] Persisted ${notesRes.succeededCount}/${notesRes.requestedCount} Obsidian notes ($vaultStatus)$metaNoteEn and ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} NotebookLM bundles ($bundleStatus)."
                             }
-                            Result.success(Triple(faMsg, enMsg, "vault=$vaultStatus(${notesRes.succeededCount}/${notesRes.requestedCount}), bundles=$bundleStatus(${bundlesRes.succeededCount}/${bundlesRes.requestedCount})"))
+                            Result.success(Triple(faMsg, enMsg, "vault=$vaultStatus(${notesRes.succeededCount}/${notesRes.requestedCount},meta=${!vaultMetaFailed}), bundles=$bundleStatus(${bundlesRes.succeededCount}/${bundlesRes.requestedCount})"))
                         }
                     }
                 }

@@ -176,6 +176,31 @@ fun interface AgentExecutionHandler {
     suspend fun execute(request: AgentTaskRequest): AgentTaskResult
 }
 
+enum class SnapshotPersistStatus {
+    QUEUED,
+    PERSISTED,
+    FAILED
+}
+
+data class SnapshotPersistOutcome(
+    val status: SnapshotPersistStatus,
+    val errorMessage: String? = null
+)
+
+fun interface SnapshotPersistenceSink {
+    /**
+     * Submits [snapshotJson] for monotonic [version] to durable storage.
+     * Call [onComplete] with [SnapshotPersistStatus.QUEUED] when accepted asynchronously,
+     * and invoke [onComplete] with [SnapshotPersistStatus.PERSISTED] only after durable commit
+     * succeeds (or [SnapshotPersistStatus.FAILED] on any error/suppression).
+     */
+    fun submit(
+        version: Long,
+        snapshotJson: String,
+        onComplete: (SnapshotPersistOutcome) -> Unit
+    )
+}
+
 /**
  * Shared control-plane runtime providing a single Agent Registry, Lifecycle tracker,
  * correlated Task Dispatcher, and bounded Agent-to-Agent Message Bus across
@@ -201,7 +226,7 @@ object UnifiedAgentRuntime {
     private val SNAPSHOT_RETRY_BACKOFF_MS = longArrayOf(250L, 1000L, 4000L)
 
     @Volatile
-    private var snapshotSink: ((String) -> Unit)? = null
+    private var snapshotSink: SnapshotPersistenceSink? = null
 
     @Volatile
     private var snapshotDebounceMs: Long = 250L
@@ -214,10 +239,17 @@ object UnifiedAgentRuntime {
         private set
 
     @Volatile
+    var lastSnapshotPersistStatus: SnapshotPersistStatus? = null
+        private set
+
+    @Volatile
     private var snapshotRetryAttempt: Int = 0
 
     @Volatile
     private var lastPersistedVersion: Long = 0L
+
+    @Volatile
+    private var inFlightVersion: Long = 0L
 
     private val snapshotVersion = AtomicLong(0L)
     private val snapshotScheduled = AtomicBoolean(false)
@@ -234,21 +266,76 @@ object UnifiedAgentRuntime {
 
     fun lastSnapshotPersistedVersion(): Long = lastPersistedVersion
 
+    fun inFlightSnapshotVersion(): Long = inFlightVersion
+
     fun snapshotRetryAttemptsUsed(): Int = snapshotRetryAttempt
 
-    fun attachSnapshotSink(
+    /**
+     * Seeds the in-memory monotonic snapshot version counters from durable storage during app
+     * startup so mutations after a process restart advance strictly past the persisted version.
+     */
+    fun seedPersistedSnapshotVersion(persistedVersion: Long) {
+        if (persistedVersion <= 0L) return
+        synchronized(snapshotWriteLock) {
+            lastPersistedVersion = maxOf(lastPersistedVersion, persistedVersion)
+            snapshotVersion.updateAndGet { prev -> maxOf(prev, persistedVersion) }
+        }
+    }
+
+    /**
+     * Attaches an explicit async-capable [SnapshotPersistenceSink] distinguishing
+     * QUEUED acceptance from durable PERSISTED completion or FAILED writes.
+     */
+    fun attachSnapshotPersistenceSink(
         debounceMs: Long = 250L,
-        sink: ((String) -> Unit)?
+        sink: SnapshotPersistenceSink?
     ) {
         synchronized(snapshotWriteLock) {
             snapshotSink = sink
             snapshotDebounceMs = debounceMs.coerceAtLeast(0L)
+            inFlightVersion = 0L
             if (sink == null) {
                 scheduledPersistFuture?.cancel(false)
                 scheduledPersistFuture = null
                 snapshotScheduled.set(false)
+                lastSnapshotPersistStatus = null
             }
         }
+    }
+
+    /**
+     * Convenience wrapper for synchronous sinks; throws are converted to [SnapshotPersistStatus.FAILED].
+     */
+    fun attachSnapshotSink(
+        debounceMs: Long = 250L,
+        sink: ((String) -> Unit)?
+    ) {
+        if (sink == null) {
+            attachSnapshotPersistenceSink(debounceMs, null)
+            return
+        }
+        attachSnapshotPersistenceSink(debounceMs) { _, json, onComplete ->
+            val result = runCatching { sink(json) }
+            if (result.isSuccess) {
+                onComplete(SnapshotPersistOutcome(SnapshotPersistStatus.PERSISTED))
+            } else {
+                val err = result.exceptionOrNull()
+                onComplete(
+                    SnapshotPersistOutcome(
+                        status = SnapshotPersistStatus.FAILED,
+                        errorMessage = err?.message ?: err?.javaClass?.simpleName ?: "Snapshot write failed"
+                    )
+                )
+            }
+        }
+    }
+
+    internal fun hasScheduledSnapshotTask(): Boolean = snapshotScheduled.get()
+
+    private fun cancelScheduledSnapshotLocked() {
+        scheduledPersistFuture?.cancel(false)
+        scheduledPersistFuture = null
+        snapshotScheduled.set(false)
     }
 
     private fun scheduleSnapshotTaskLocked(delayMs: Long) {
@@ -264,51 +351,118 @@ object UnifiedAgentRuntime {
         )
     }
 
+    private fun handleSnapshotPersistOutcome(version: Long, outcome: SnapshotPersistOutcome) {
+        synchronized(snapshotWriteLock) {
+            // Ignore stale outcomes from superseded/older versions.
+            if (version < lastPersistedVersion) return
+            if (inFlightVersion > 0L && version < inFlightVersion) return
+
+            when (outcome.status) {
+                SnapshotPersistStatus.QUEUED -> {
+                    if (version >= inFlightVersion) {
+                        inFlightVersion = version
+                        lastSnapshotPersistStatus = SnapshotPersistStatus.QUEUED
+                    }
+                    // Never clear snapshotDirty or bump lastPersistedVersion while merely QUEUED.
+                }
+
+                SnapshotPersistStatus.PERSISTED -> {
+                    if (inFlightVersion == version) {
+                        inFlightVersion = 0L
+                    }
+                    if (version > lastPersistedVersion) {
+                        lastPersistedVersion = version
+                    }
+                    snapshotRetryAttempt = 0
+                    lastSnapshotError = null
+                    lastSnapshotPersistStatus = SnapshotPersistStatus.PERSISTED
+                    if (snapshotVersion.get() <= lastPersistedVersion) {
+                        cancelScheduledSnapshotLocked()
+                        snapshotDirty.set(false)
+                    } else {
+                        snapshotDirty.set(true)
+                        scheduleSnapshotTaskLocked(snapshotDebounceMs.coerceAtLeast(1L))
+                    }
+                }
+
+                SnapshotPersistStatus.FAILED -> {
+                    if (inFlightVersion == version) {
+                        inFlightVersion = 0L
+                    }
+                    lastSnapshotError = outcome.errorMessage ?: "Snapshot persist failed"
+                    lastSnapshotPersistStatus = SnapshotPersistStatus.FAILED
+                    snapshotDirty.set(true)
+                    Log.w(
+                        "UnifiedAgentRuntime",
+                        "Snapshot persist failed (version=$version, retry=$snapshotRetryAttempt/$MAX_SNAPSHOT_RETRIES): $lastSnapshotError"
+                    )
+                    cancelScheduledSnapshotLocked()
+                    if (snapshotRetryAttempt < MAX_SNAPSHOT_RETRIES) {
+                        val backoffMs = snapshotRetryBackoffOverrideMs
+                            ?: SNAPSHOT_RETRY_BACKOFF_MS[snapshotRetryAttempt.coerceAtMost(SNAPSHOT_RETRY_BACKOFF_MS.lastIndex)]
+                        snapshotRetryAttempt++
+                        scheduleSnapshotTaskLocked(backoffMs.coerceAtLeast(1L))
+                    }
+                }
+            }
+        }
+    }
+
     /**
-     * Persists the latest runtime snapshot atomically under [snapshotWriteLock].
-     * Keeps [snapshotDirty] true on sink failure so pending state is never dropped,
-     * prevents older versions from overwriting newer ones, and performs bounded retries.
+     * Submits the latest dirty snapshot to the attached [SnapshotPersistenceSink].
+     * Returns true ONLY if the latest snapshot version is durably [SnapshotPersistStatus.PERSISTED]
+     * (either already clean or acknowledged synchronously). Returns false when merely QUEUED,
+     * FAILED, or when no sink is attached.
      */
     fun flushSnapshot(): Boolean {
-        val sink = snapshotSink ?: return false
-        return synchronized(snapshotWriteLock) {
-            if (!snapshotDirty.get()) return@synchronized true
-            val versionToWrite = snapshotVersion.get()
+        val sink: SnapshotPersistenceSink
+        val versionToWrite: Long
+        val payload: String
+        synchronized(snapshotWriteLock) {
+            sink = snapshotSink ?: return false
+            if (!snapshotDirty.get()) return true
+            versionToWrite = snapshotVersion.get()
             if (versionToWrite <= lastPersistedVersion) {
+                cancelScheduledSnapshotLocked()
                 snapshotDirty.set(false)
                 snapshotRetryAttempt = 0
                 lastSnapshotError = null
-                return@synchronized true
+                lastSnapshotPersistStatus = SnapshotPersistStatus.PERSISTED
+                return true
             }
-            val payload = exportSnapshotJson()
-            val result = runCatching { sink(payload) }
-            if (result.isSuccess) {
-                lastPersistedVersion = versionToWrite
-                snapshotRetryAttempt = 0
-                lastSnapshotError = null
-                if (snapshotVersion.get() <= versionToWrite) {
-                    snapshotDirty.set(false)
-                } else {
-                    scheduleSnapshotTaskLocked(snapshotDebounceMs.coerceAtLeast(1L))
+            if (inFlightVersion == versionToWrite && lastSnapshotPersistStatus == SnapshotPersistStatus.QUEUED) {
+                return false
+            }
+            cancelScheduledSnapshotLocked()
+            inFlightVersion = versionToWrite
+            lastSnapshotPersistStatus = SnapshotPersistStatus.QUEUED
+            payload = exportSnapshotJson()
+        }
+
+        val terminalDelivered = AtomicBoolean(false)
+        val submitResult = runCatching {
+            sink.submit(versionToWrite, payload) { outcome ->
+                if (outcome.status == SnapshotPersistStatus.QUEUED) {
+                    if (!terminalDelivered.get()) {
+                        handleSnapshotPersistOutcome(versionToWrite, outcome)
+                    }
+                } else if (terminalDelivered.compareAndSet(false, true)) {
+                    handleSnapshotPersistOutcome(versionToWrite, outcome)
                 }
-                true
-            } else {
-                val err = result.exceptionOrNull()
-                lastSnapshotError = err?.message ?: err?.javaClass?.simpleName ?: "Snapshot persist failed"
-                Log.w(
-                    "UnifiedAgentRuntime",
-                    "Snapshot persist failed (version=$versionToWrite, retry=$snapshotRetryAttempt/$MAX_SNAPSHOT_RETRIES)",
-                    err
+            }
+        }
+        if (submitResult.isFailure && terminalDelivered.compareAndSet(false, true)) {
+            val err = submitResult.exceptionOrNull()
+            handleSnapshotPersistOutcome(
+                versionToWrite,
+                SnapshotPersistOutcome(
+                    status = SnapshotPersistStatus.FAILED,
+                    errorMessage = err?.message ?: err?.javaClass?.simpleName ?: "Snapshot submit failed"
                 )
-                // Never clear snapshotDirty on failure; schedule bounded retry with backoff.
-                if (snapshotRetryAttempt < MAX_SNAPSHOT_RETRIES) {
-                    val backoffMs = snapshotRetryBackoffOverrideMs
-                        ?: SNAPSHOT_RETRY_BACKOFF_MS[snapshotRetryAttempt.coerceAtMost(SNAPSHOT_RETRY_BACKOFF_MS.lastIndex)]
-                    snapshotRetryAttempt++
-                    scheduleSnapshotTaskLocked(backoffMs.coerceAtLeast(1L))
-                }
-                false
-            }
+            )
+        }
+        return synchronized(snapshotWriteLock) {
+            lastPersistedVersion >= versionToWrite && !snapshotDirty.get()
         }
     }
 
@@ -781,6 +935,8 @@ object UnifiedAgentRuntime {
                     projectId = request.projectId,
                     correlationId = request.correlationId
                 )
+            } else {
+                scheduleSnapshotPersist()
             }
             DevenSystemEventBus.emit(
                 type = DevenSystemEventType.WORKFLOW_FAILED,
@@ -814,6 +970,8 @@ object UnifiedAgentRuntime {
                 projectId = request.projectId,
                 correlationId = request.correlationId
             )
+        } else {
+            scheduleSnapshotPersist()
         }
         // Only emit AGENT_COMPLETED for terminal COMPLETED results; async RUNNING acceptances
         // must remain in RUNNING until completeAsyncTask(...) reports real terminal completion.
@@ -1103,9 +1261,11 @@ object UnifiedAgentRuntime {
             snapshotDirty.set(false)
             snapshotRetryAttempt = 0
             lastSnapshotError = null
+            lastSnapshotPersistStatus = null
             snapshotRetryBackoffOverrideMs = null
             snapshotVersion.set(0L)
             lastPersistedVersion = 0L
+            inFlightVersion = 0L
         }
         _agents.value = emptyMap()
         _messages.value = emptyList()

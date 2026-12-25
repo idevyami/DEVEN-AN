@@ -646,9 +646,12 @@ object DevenSecurityAndPipelineEngine {
                 detailsEn.add("⏳ Queued ${vaultWrite.requestedCount} Obsidian .md notes for async disk write (not yet confirmed on disk).")
             }
             PersistenceWriteStatus.PARTIAL -> {
-                issuesFound += vaultWrite.failedCount
-                detailsFa.add("⚠ همگام‌سازی ناقص خزانه Obsidian: ${vaultWrite.succeededCount} موفق، ${vaultWrite.failedCount} ناموفق.")
-                detailsEn.add("⚠ Partial Obsidian vault sync: ${vaultWrite.succeededCount} succeeded, ${vaultWrite.failedCount} failed.")
+                val metaFailCount = if (vaultWrite.metadataRequired && !vaultWrite.metadataSucceeded) 1 else 0
+                issuesFound += vaultWrite.failedCount + metaFailCount
+                val metaSuffixFa = if (metaFailCount > 0) " • خطای ذخیره فراداده: ${vaultWrite.metadataError ?: "commit ناموفق"}" else ""
+                val metaSuffixEn = if (metaFailCount > 0) " • metadata commit failed: ${vaultWrite.metadataError ?: "commit failed"}" else ""
+                detailsFa.add("⚠ همگام‌سازی ناقص خزانه Obsidian: ${vaultWrite.succeededCount} موفق، ${vaultWrite.failedCount} ناموفق$metaSuffixFa.")
+                detailsEn.add("⚠ Partial Obsidian vault sync: ${vaultWrite.succeededCount} succeeded, ${vaultWrite.failedCount} failed$metaSuffixEn.")
             }
             PersistenceWriteStatus.FAILED -> {
                 issuesFound += vaultWrite.failedCount.coerceAtLeast(1)
