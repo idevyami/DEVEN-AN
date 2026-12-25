@@ -7,6 +7,7 @@ import com.example.automation.AccessibilityController.ExtractedResponseOrigin
 import com.example.automation.TeachModeRegistry
 import com.example.cloud.BackgroundThinkingAiResult
 import com.example.core.AgentLifecycleState
+import com.example.core.AgentTaskRequest
 import com.example.core.DevenEventSeverity
 import com.example.core.DevenSystemEventBus
 import com.example.core.DevenSystemEventType
@@ -44,6 +45,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,11 +65,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
     private var autopilotJob: Job? = null
     internal var backgroundThinkingJob: Job? = null
     private var activeWorkflowCorrId: String = ""
+    private var activeWorkflowTaskId: String? = null
     private var activeWorkflowTicketId: String? = null
     internal val backgroundProposalPayloads = mutableMapOf<String, BackgroundThinkingAiResult>()
 
     fun cancelJobs() {
         nodeGraphJob?.cancel()
+        if (activeWorkflowCorrId.isNotBlank()) UnifiedApprovalEngine.expireSessionTickets(activeWorkflowCorrId)
         autopilotJob?.cancel()
         backgroundThinkingJob?.cancel()
     }
@@ -76,15 +80,20 @@ internal class MainWorkflowAndGovernanceCoordinator(
     // EXECUTABLE NODE-GRAPH WORKFLOW BUILDER & HUMAN APPROVAL GATE
     // ═══════════════════════════════════════════════════════════════════════
 
-    fun startExecutableNodeGraph() {
+    fun startExecutableNodeGraph() = MainUnifiedRuntimeBinder.dispatchWorkflow(vm)
+
+    internal fun startExecutableNodeGraphDirect(
+        correlationId: String = "corr_wf_exec_${(1000..9999).random()}",
+        taskId: String? = null
+    ) {
         nodeGraphJob?.cancel()
+        activeWorkflowCorrId = correlationId
+        activeWorkflowTaskId = taskId
         _uiState.update { state ->
             state.copy(
                 isNodeGraphRunning = true,
                 awaitingApprovalNodeId = null,
-                executableWorkflowNodes = state.executableWorkflowNodes.map { node ->
-                    node.copy(status = WorkflowNodeExecutionStatus.IDLE)
-                }
+                executableWorkflowNodes = state.executableWorkflowNodes.map { it.copy(status = WorkflowNodeExecutionStatus.IDLE) }
             )
         }
         runWorkflowNodesFromIndex(0)
@@ -95,17 +104,12 @@ internal class MainWorkflowAndGovernanceCoordinator(
         nodeGraphJob = vm.vmScope.launch {
             vm.livePipelineCoordinator.setWorkflowLiveError(null)
             val nodes = _uiState.value.executableWorkflowNodes
-            val corrId = if (startIndex == 0 || activeWorkflowCorrId.isBlank()) {
-                "corr_wf_exec_${(1000..9999).random()}".also { activeWorkflowCorrId = it }
-            } else {
-                activeWorkflowCorrId
-            }
+            val corrId = activeWorkflowCorrId.ifBlank { "corr_wf_exec_${(1000..9999).random()}".also { activeWorkflowCorrId = it } }
             val workflowProjectId = _uiState.value.activeProjectId.takeIf { it.isNotBlank() }
+            try {
             trackRuntime("workflow", AgentLifecycleState.RUNNING, workflowProjectId, corrId, persist = false)
-            val (sharedVaultContext, _) = vm.livePipelineCoordinator.buildSharedVaultContextPack(
-                query = _uiState.value.councilTopic,
-                maxChars = 1600
-            )
+            MainUnifiedRuntimeBinder.invokeContextSnapshotTool(vm, workflowProjectId, "workflow", corrId)
+            val (sharedVaultContext, _) = vm.livePipelineCoordinator.buildSharedVaultContextPack(_uiState.value.councilTopic, maxChars = 1600)
             var previousNodeOutput = ""
             val nodeOutputsLog = mutableListOf<String>()
 
@@ -134,7 +138,8 @@ internal class MainWorkflowAndGovernanceCoordinator(
                         summaryFa = "دروازه تأیید گردش‌کار: ${currentNode.titleFa}",
                         summaryEn = "Workflow approval gate: ${currentNode.titleEn}",
                         reasonFa = "گردش‌کار در گره «${currentNode.titleFa}» منتظر تأیید انسانی است.",
-                        reasonEn = "Workflow paused at '${currentNode.titleEn}' awaiting human approval."
+                        reasonEn = "Workflow paused at '${currentNode.titleEn}' awaiting human approval.",
+                        operationFingerprint = UnifiedApprovalEngine.computeOperationFingerprint(currentNode.id, currentNode.category.name)
                     )
                     activeWorkflowTicketId = ticket.approvalId
                     trackRuntime("workflow", AgentLifecycleState.AWAITING_APPROVAL, workflowProjectId, corrId, persist = false)
@@ -212,64 +217,50 @@ internal class MainWorkflowAndGovernanceCoordinator(
                         val server = snap.mcpServers.firstOrNull { it.isConnected } ?: snap.mcpServers.firstOrNull()
                         val tool = server?.tools?.firstOrNull()
                         if (server != null && tool != null && UnifiedMcpGateway.isRemoteHttpEndpoint(server.endpoint)) {
-                            val gatewayResult = vm.livePipelineCoordinator.unifiedMcpGateway.invokeTool(
+                            val regRes = MainUnifiedRuntimeBinder.invokeRemoteMcpViaRegistry(
+                                vm = vm,
+                                serverId = server.id,
                                 endpoint = server.endpoint,
                                 toolName = tool.name,
-                                argumentsJson = tool.samplePayload,
+                                payload = tool.samplePayload,
                                 projectId = activeProj.id,
-                                source = "WorkflowGraphEngine"
+                                agentId = "workflow",
+                                correlationId = corrId,
+                                taskId = currentNode.id,
+                                userInitiated = false
                             )
-                            val callRes = gatewayResult.data
-                            if (gatewayResult.isSuccess && callRes != null) {
+                            if (regRes.succeeded) {
                                 _uiState.update { st ->
-                                    st.copy(mcpRpcHistory = (listOf("[$nowStr] DAG HTTP MCP ${server.name}/${tool.name}: ${callRes.outputText.take(220)}") + st.mcpRpcHistory).take(12))
+                                    st.copy(mcpRpcHistory = (listOf("[$nowStr] DAG HTTP MCP ${server.name}/${tool.name}: ${regRes.outputText.take(220)}") + st.mcpRpcHistory).take(12))
                                 }
                                 Result.success(
                                     Triple(
-                                        "[$nowStr] ابزار زنده HTTP MCP `${tool.name}` روی `${server.name}` در ${gatewayResult.latencyMs}ms اجرا شد.",
-                                        "[$nowStr] Live HTTP MCP tool `${tool.name}` on `${server.name}` completed in ${gatewayResult.latencyMs}ms.",
-                                        callRes.outputText
+                                        "[$nowStr] ابزار زنده HTTP MCP `${tool.name}` روی `${server.name}` در ${regRes.latencyMs}ms اجرا شد.",
+                                        "[$nowStr] Live HTTP MCP tool `${tool.name}` on `${server.name}` completed in ${regRes.latencyMs}ms.",
+                                        regRes.outputText
                                     )
                                 )
                             } else {
                                 Result.failure(
                                     IllegalStateException(
-                                        gatewayResult.errorMessage ?: "MCP tool '${tool.name}' failed on '${server.name}'."
+                                        regRes.errorMessage ?: "MCP tool '${tool.name}' blocked or failed on '${server.name}'."
                                     )
                                 )
                             }
                         } else if (server != null && tool != null) {
-                            val (latMs, rpcJson) = DevenPersistenceManager.executeRealMcpToolRpc(
-                                serverId = server.id,
-                                server = server,
-                                toolName = tool.name,
-                                samplePayload = tool.samplePayload,
-                                state = snap
-                            )
-                            DevenSystemEventBus.emit(
-                                type = DevenSystemEventType.MCP_TOOL_INVOKED,
-                                source = "WorkflowGraphEngine",
-                                projectId = activeProj.id,
-                                messageFa = "ابزار محلی MCP «${tool.name}» روی «${server.name}» در ${latMs}ms اجرا شد.",
-                                messageEn = "Executed local MCP tool '${tool.name}' on '${server.name}' in ${latMs}ms."
-                            )
-                            _uiState.update { st ->
-                                st.copy(mcpRpcHistory = (listOf(rpcJson) + st.mcpRpcHistory).take(12))
+                            val regRes = MainUnifiedRuntimeBinder.invokeLocalMcpViaRegistry(vm, server.id, tool.name, tool.samplePayload, activeProj.id, "workflow", corrId, currentNode.id)
+                            val rpcJson = regRes.outputText
+                            val modeLabel = regRes.availability.badge
+                            _uiState.update { st -> st.copy(mcpRpcHistory = (listOf(rpcJson.ifBlank { regRes.errorMessage.orEmpty() }) + st.mcpRpcHistory).take(12)) }
+                            if (!regRes.succeeded) {
+                                val reason = regRes.errorMessage ?: "Local MCP tool '${tool.name}' returned $modeLabel (not a verified native success)."
+                                Result.failure(IllegalStateException(reason))
+                            } else {
+                                Result.success(Triple("[$nowStr] ابزار محلی واقعی MCP `${tool.name}` ($modeLabel) در ${regRes.latencyMs}ms اجرا شد.", "[$nowStr] Local native MCP tool `${tool.name}` ($modeLabel) in ${regRes.latencyMs}ms.", rpcJson.take(400)))
                             }
-                            Result.success(
-                                Triple(
-                                    "[$nowStr] ابزار محلی MCP `${tool.name}` روی سرور `${server.name}` در ${latMs}ms با موفقیت اجرا شد.",
-                                    "[$nowStr] Executed local MCP tool `${tool.name}` on `${server.name}` in ${latMs}ms.",
-                                    rpcJson.take(400)
-                                )
-                            )
                         } else {
-                            Result.success(
-                                Triple(
-                                    "[$nowStr] فراخوانی JSON-RPC 2.0 روی پل MCP تایید شد.",
-                                    "[$nowStr] Verified JSON-RPC 2.0 call on MCP Conduit.",
-                                    "MCP bridge verified"
-                                )
+                            Result.failure(
+                                IllegalStateException("No configured MCP server or tool available for MCP_TOOL_CALL node.")
                             )
                         }
                     }
@@ -359,7 +350,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                             lastStatusBanner = errMsg
                         )
                     }
-                    trackRuntime("workflow", AgentLifecycleState.FAILED, activeProj.id, corrId)
+                    UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, activeProj.id, AgentLifecycleState.FAILED, errMsg, errMsg)
                     return@launch
                 }
 
@@ -425,7 +416,7 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 )
             }
 
-            trackRuntime("workflow", AgentLifecycleState.COMPLETED, workflowProjectId, corrId)
+            UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, workflowProjectId, AgentLifecycleState.COMPLETED, "اجرای گراف گردش‌کار با موفقیت پایان یافت.", "Workflow DAG execution completed.")
 
             vm.livePipelineCoordinator.publishOutputToSharedVaultPipeline(
                 sourceSubsystem = "WORKFLOW_DAG",
@@ -433,6 +424,12 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 markdownContent = "# Live Workflow DAG Execution Report\n\n${nodeOutputsLog.joinToString("\n")}",
                 tags = listOf("#deven/workflow", "#live-dag")
             )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                UnifiedApprovalEngine.expireSessionTickets(corrId)
+                _uiState.update { it.copy(isNodeGraphRunning = false) }
+                UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, workflowProjectId, AgentLifecycleState.STOPPED, "اجرای گراف گردش‌کار لغو شد.", "Workflow DAG execution cancelled.")
+                throw ce
+            }
         }
     }
 
@@ -465,12 +462,9 @@ internal class MainWorkflowAndGovernanceCoordinator(
         }
         val ticketId = activeWorkflowTicketId
         if (ticketId != null && activeWorkflowCorrId.isNotBlank()) {
-            UnifiedApprovalEngine.resolveTicket(
-                approvalId = ticketId,
-                decision = UnifiedApprovalStatus.APPROVED_ONCE,
-                expectedSessionId = activeWorkflowCorrId,
-                expectedStepId = nodeId
-            )
+            val fp = UnifiedApprovalEngine.computeOperationFingerprint(nodes[gateIndex].id, nodes[gateIndex].category.name)
+            UnifiedApprovalEngine.resolveTicket(ticketId, UnifiedApprovalStatus.APPROVED_ONCE, "workflow", activeWorkflowCorrId, nodeId)
+            UnifiedApprovalEngine.consumeApprovedTicket(ticketId, "workflow", activeWorkflowCorrId, nodeId, fp)
             activeWorkflowTicketId = null
         }
         runWorkflowNodesFromIndex(gateIndex + 1)
@@ -494,6 +488,10 @@ internal class MainWorkflowAndGovernanceCoordinator(
         val nodes = _uiState.value.executableWorkflowNodes
         val gateIndex = nodes.indexOfFirst { it.id == nodeId }
         if (gateIndex == -1) return
+        activeWorkflowTicketId?.let { tid ->
+            UnifiedApprovalEngine.resolveTicket(tid, UnifiedApprovalStatus.REJECTED, "workflow", activeWorkflowCorrId.ifBlank { null }, nodeId)
+            activeWorkflowTicketId = null
+        }
 
         vm.vmScope.launch {
             _uiState.update { state ->
@@ -1238,21 +1236,12 @@ internal class MainWorkflowAndGovernanceCoordinator(
             appendLine(snap.councilUnifiedVerdict)
         }.trim()
 
-        val compiled = DevenPersistenceManager.compileMultiAgentPrompt(
-            directive = councilTraceabilityBlock,
-            target = snap.selectedTargetAgent,
-            project = activeProject,
-            injectedMemories = injectedMemories,
-            connectedMcpServers = snap.mcpServers,
-            isPersian = snap.isPersian
-        ).copy(
-            title = if (snap.isPersian) {
-                "پرامپت مستند از خروجی شورای ۹ اپ • ${snap.selectedTargetAgent.displayName}"
-            } else {
-                "Council-Provenance Prompt • ${snap.selectedTargetAgent.displayName}"
-            },
-            versionTag = "v1.${snap.compiledPrompts.size + 1}-council"
-        )
+        val title = if (snap.isPersian) {
+            "پرامپت مستند از خروجی شورای ۹ اپ • ${snap.selectedTargetAgent.displayName}"
+        } else {
+            "Council-Provenance Prompt • ${snap.selectedTargetAgent.displayName}"
+        }
+        val versionTag = "v1.${snap.compiledPrompts.size + 1}-council"
 
         UnifiedAgentRuntime.sendAgentMessage(
             correlationId = corrId,
@@ -1262,36 +1251,36 @@ internal class MainWorkflowAndGovernanceCoordinator(
             subject = "Compile council findings to Forge prompt",
             body = "${snap.councilPhases.size} phases -> ${snap.selectedTargetAgent.displayName}"
         )
-        trackRuntime("forge", AgentLifecycleState.RUNNING, activeProject.id, corrId, persist = false)
 
-        recordObservabilityEvent(
-            correlationId = corrId,
-            category = ObservabilityEventCategory.COUNCIL_AUTOPILOT,
-            workflowOrPhaseId = compiled.id,
-            agentOrAppId = "The Forge Compiler",
-            provider = snap.selectedTargetAgent.displayName,
-            operation = "COMPILE_COUNCIL_TO_FORGE_PROMPT",
-            durationMs = 64L,
-            executionOrigin = "COUNCIL_PROVENANCE_BRIDGE",
-            resultState = "COMPLETED",
-            confidencePercent = 99,
-            rawDetail = "Compiled ${snap.councilPhases.size} Council phase findings into ${snap.selectedTargetAgent.displayName} prompt (${compiled.estimatedTokens} tokens)."
-        )
-
-        _uiState.update { state ->
-            val updatedPrompts = listOf(compiled) + state.compiledPrompts
-            DevenPersistenceManager.recordHybridTierSync(updatedPrompts.size + state.memories.size)
-            state.copy(
-                compiledPrompts = updatedPrompts,
-                activePromptArtifactId = compiled.id,
-                lastStatusBanner = if (state.isPersian) {
-                    "یافته‌های شورای ۹ اپ با حفظ منشأ (Provenance) به پرامپت اجرایی ${state.selectedTargetAgent.displayName} تبدیل شد."
-                } else {
-                    "Compiled 9-App Council findings with full provenance into ${state.selectedTargetAgent.displayName} prompt."
-                }
+        if (UnifiedAgentRuntime.hasHandlerBound("forge")) {
+            runBlocking {
+                UnifiedAgentRuntime.dispatchTask(
+                    AgentTaskRequest(
+                        correlationId = corrId,
+                        targetAgentId = "forge",
+                        projectId = activeProject.id,
+                        objective = councilTraceabilityBlock,
+                        requiresApproval = false,
+                        payload = mapOf(
+                            "titleOverride" to title,
+                            "versionTagOverride" to versionTag,
+                            "useAllScopedMemoriesFallback" to "true",
+                            "includeAllMcpServers" to "true",
+                            "origin" to "COUNCIL_PROVENANCE_BRIDGE"
+                        )
+                    )
+                )
+            }
+        } else {
+            vm.councilAndVaultCoordinator.compileNewPromptArtifactDirect(
+                directive = councilTraceabilityBlock,
+                projectIdOverride = activeProject.id,
+                titleOverride = title,
+                versionTagOverride = versionTag,
+                useAllScopedMemoriesFallback = true,
+                includeAllMcpServers = true
             )
         }
-        trackRuntime("forge", AgentLifecycleState.COMPLETED, activeProject.id, corrId)
     }
 
     private fun trackRuntime(
@@ -1299,12 +1288,9 @@ internal class MainWorkflowAndGovernanceCoordinator(
         nextState: AgentLifecycleState,
         projectId: String?,
         correlationId: String?,
-        persist: Boolean = true
+        @Suppress("UNUSED_PARAMETER") persist: Boolean = true
     ) {
         UnifiedAgentRuntime.transitionLifecycle(agentId, nextState, projectId, correlationId)
-        if (persist) {
-            DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
-        }
     }
 
     fun toggleMemoryDecisionLock(memoryId: String) {

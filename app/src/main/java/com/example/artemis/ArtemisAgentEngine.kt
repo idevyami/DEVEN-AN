@@ -248,6 +248,8 @@ class ArtemisAgentEngine(
                     // 3. GUARDRAIL (Dual-layer risk check)
                     val riskAssessment = ArtemisRiskClassifier.evaluate(plan, observation)
                     var approvalOutcomeLabel = ""
+                    var sensitiveTicketId: String? = null
+                    var sensitiveActionFingerprint: String? = null
 
                     if (riskAssessment.riskLevel == ArtemisRiskLevel.SENSITIVE) {
                         val targetSummary = resolveTargetLabel(plan, observation)
@@ -262,6 +264,11 @@ class ArtemisAgentEngine(
                         )
                         val deferred = CompletableDeferred<ArtemisApprovalDecision>()
                         pendingApprovalDeferred = deferred
+                        val actionFp = UnifiedApprovalEngine.computeOperationFingerprint(
+                            "${plan.actionType.name}@${observation.packageName}",
+                            "${plan.targetElementId ?: ""}:${plan.inputText}"
+                        )
+                        sensitiveActionFingerprint = actionFp
                         val ticket = UnifiedApprovalEngine.openTicket(
                             correlationId = sessionId,
                             agentId = "artemis",
@@ -271,8 +278,10 @@ class ArtemisAgentEngine(
                             summaryFa = "اقدام حساس آرتمیس: ${plan.actionType.titleFa}",
                             summaryEn = "Sensitive Artemis action: ${plan.actionType.titleEn}",
                             reasonFa = riskAssessment.reasonFa,
-                            reasonEn = riskAssessment.reasonEn
+                            reasonEn = riskAssessment.reasonEn,
+                            operationFingerprint = actionFp
                         )
+                        sensitiveTicketId = ticket.approvalId
                         activeApprovalTicketId = ticket.approvalId
                         _state.update {
                             it.copy(
@@ -320,6 +329,7 @@ class ArtemisAgentEngine(
                         UnifiedApprovalEngine.resolveTicket(
                             approvalId = ticket.approvalId,
                             decision = ticketDecision,
+                            expectedAgentId = "artemis",
                             expectedSessionId = sessionId,
                             expectedStepId = "step_$stepNum"
                         )
@@ -419,8 +429,33 @@ class ArtemisAgentEngine(
                                 taskId = "step_$stepNum",
                                 agentId = "artemis"
                             )
+                            sensitiveTicketId?.let { UnifiedApprovalEngine.expireTicket(it) }
                             onStatusBanner(if (faNow) verification.reasonFa else verification.reasonEn)
                             currentHint = "SAFETY STOP: After user approval, the screen or target element changed (${verification.reasonEn}). Re-observe carefully and propose a fresh action (or ask for approval again if still sensitive)."
+                            continue
+                        }
+                        val consumedTicket = sensitiveTicketId?.let { tid ->
+                            UnifiedApprovalEngine.consumeApprovedTicket(
+                                approvalId = tid,
+                                expectedAgentId = "artemis",
+                                expectedSessionId = sessionId,
+                                expectedStepId = "step_$stepNum",
+                                expectedOperationFingerprint = sensitiveActionFingerprint
+                            )
+                        }
+                        if (consumedTicket == null) {
+                            DevenSystemEventBus.emit(
+                                type = DevenSystemEventType.APPROVAL_REQUIRED,
+                                source = "ArtemisAgentEngine",
+                                projectId = activeProjectId,
+                                severity = DevenEventSeverity.WARNING,
+                                correlationId = sessionId,
+                                taskId = "step_$stepNum",
+                                agentId = "artemis",
+                                messageFa = "اجرای اقدام حساس متوقف شد: تیکت تأیید منقضی یا نامعتبر بود.",
+                                messageEn = "Blocked sensitive action: approval ticket expired, mismatched, or already consumed."
+                            )
+                            currentHint = "SAFETY STOP: Approval ticket could not be consumed (expired or mismatched). Request fresh approval before retrying."
                             continue
                         }
                         executionObservation = freshObservation

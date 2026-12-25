@@ -32,6 +32,7 @@ import javax.crypto.spec.SecretKeySpec
 object DevenSecurityAndPipelineEngine {
 
     private val safeRestoreStack = ArrayDeque<MainUiState>()
+    private val PIPELINE_TITLE_REGEX = Regex("[^a-zA-Z0-9آ-ی\\-]")
 
     // ═══════════════════════════════════════════════════════════════════════
     // 8. 3-STAGE CHAINED PROMPT DEBUGGER & AUTOMATED PROJECT CODE VERIFIER
@@ -485,7 +486,7 @@ object DevenSecurityAndPipelineEngine {
 
         val noteId = "obs_seamless_${System.currentTimeMillis() % 100000}"
         val linkedTargetTitle = state.obsidianNotes.firstOrNull()?.title ?: "DEVEN-Core-Architecture"
-        val noteTitle = "Pipeline-${cleanDirective.take(24).replace(Regex("[^a-zA-Z0-9آ-ی\\-]"), "-")}"
+        val noteTitle = "Pipeline-${cleanDirective.take(24).replace(PIPELINE_TITLE_REGEX, "-")}"
         val newNote = ObsidianVaultNote(
             id = noteId,
             title = noteTitle,

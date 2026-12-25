@@ -41,17 +41,24 @@ import org.json.JSONObject
  */
 object DevenJsonSerializationCodec {
 
+    private val BEARER_TOKEN_REGEX = Regex("(?i)bearer\\s+[a-zA-Z0-9_\\-\\.]+")
+    private val OPENAI_KEY_REGEX = Regex("sk-[a-zA-Z0-9_\\-]{8,}")
+    private val GOOGLE_KEY_REGEX = Regex("AIza[a-zA-Z0-9_\\-]{10,}")
+    private val SCOPED_TOKEN_REGEX = Regex("evn_scope_[a-zA-Z0-9_\\-]{6,}")
+    private val SECRET_KV_REGEX = Regex("(?i)(api_key|apikey|secret|token)\\s*=\\s*[^\\s&,;]+")
+
     /**
      * Enforces Part XII & Part XIII Security Boundaries:
      * Never persist or log API keys, bearer tokens, or scoped credentials in cleartext.
      */
     fun sanitizeLogMessage(raw: String): String {
+        if (raw.isEmpty()) return raw
         return raw
-            .replace(Regex("(?i)bearer\\s+[a-zA-Z0-9_\\-\\.]+"), "Bearer [REDACTED_TOKEN]")
-            .replace(Regex("sk-[a-zA-Z0-9_\\-]{8,}"), "sk-[REDACTED_KEY]")
-            .replace(Regex("AIza[a-zA-Z0-9_\\-]{10,}"), "AIza[REDACTED_KEY]")
-            .replace(Regex("evn_scope_[a-zA-Z0-9_\\-]{6,}"), "evn_scope_[REDACTED_SCOPED_TOKEN]")
-            .replace(Regex("(?i)(api_key|apikey|secret|token)\\s*=\\s*[^\\s&,;]+"), "$1=[REDACTED]")
+            .replace(BEARER_TOKEN_REGEX, "Bearer [REDACTED_TOKEN]")
+            .replace(OPENAI_KEY_REGEX, "sk-[REDACTED_KEY]")
+            .replace(GOOGLE_KEY_REGEX, "AIza[REDACTED_KEY]")
+            .replace(SCOPED_TOKEN_REGEX, "evn_scope_[REDACTED_SCOPED_TOKEN]")
+            .replace(SECRET_KV_REGEX, "$1=[REDACTED]")
     }
 
     fun obsidianNotesToJsonArray(notes: List<ObsidianVaultNote>): JSONArray {

@@ -8,6 +8,8 @@ import com.example.models.ObservabilityEventCategory
 import com.example.models.ProviderExecutionContractMode
 import com.example.models.WorkflowNodeCategory
 import com.example.viewmodel.MainViewModel
+import androidx.compose.runtime.snapshots.Snapshot
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -18,6 +20,12 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class DevenPhase3RobolectricTest {
+
+    @After
+    fun drainGlobalComposeSnapshot() {
+        Snapshot.sendApplyNotifications()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
 
     @Test
     fun sanitizeLogMessage_redactsBearerOpenAiAndGeminiKeys() {
@@ -415,12 +423,19 @@ class DevenPhase3RobolectricTest {
     fun phase9_realMcpExecutionRealDiagnosticsProjectCrudAndDynamicReply() {
         val viewModel = MainViewModel()
 
-        // 1. Real MCP JSON-RPC 2.0 execution with disk verification
+        // 1. Real MCP JSON-RPC 2.0 execution with disk verification (async — zero runBlocking)
         viewModel.invokeMcpToolRpc(
             serverId = "mcp_obsidian",
             toolName = "upsert_obsidian_note",
             samplePayload = """{"title": "Real MCP Note", "tags": ["#real-mcp"]}"""
         )
+        val deadlineMs = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            val out = viewModel.uiState.value.mcpServers.first { it.id == "mcp_obsidian" }.lastRpcOutput
+            if (out.contains("WRITTEN_TO_DISK") || out.contains("jsonrpc")) break
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15L)
+        }
         val obsidianConnector = viewModel.uiState.value.mcpServers.first { it.id == "mcp_obsidian" }
         assertTrue(
             "MCP JSON-RPC output must contain real disk execution confirmation",
@@ -1702,5 +1717,6 @@ class DevenPhase3RobolectricTest {
         assertNotNull("MainActivity must launch without crashing", activity)
         assertFalse("MainActivity must not finish immediately", activity.isFinishing)
         controller.pause().stop().destroy()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 }

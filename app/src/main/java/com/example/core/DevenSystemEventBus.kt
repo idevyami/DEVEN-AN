@@ -116,7 +116,11 @@ object DevenSystemEventBus {
             agentId = agentId?.takeIf { it.isNotBlank() }
         )
         _events.update { current ->
-            (listOf(event) + current).take(boundedMax)
+            val keepOld = minOf(current.size, boundedMax - 1)
+            ArrayList<DevenSystemEvent>(keepOld + 1).apply {
+                add(event)
+                for (i in 0 until keepOld) add(current[i])
+            }
         }
         lastMaxEventsForPersist = boundedMax
         schedulePersistenceFlush()
@@ -173,7 +177,7 @@ object DevenSystemEventBus {
         searchQuery: String? = null,
         limit: Int = DEFAULT_MAX_EVENTS
     ): List<DevenSystemEvent> {
-        val needle = searchQuery?.trim()?.lowercase().orEmpty()
+        val needle = searchQuery?.trim().orEmpty()
         return _events.value.asSequence()
             .filter { projectId == null || it.projectId == projectId }
             .filter { agentId == null || it.agentId == agentId }
@@ -181,11 +185,11 @@ object DevenSystemEventBus {
             .filter { severity == null || it.severity == severity }
             .filter { ev ->
                 needle.isEmpty() ||
-                    ev.source.lowercase().contains(needle) ||
-                    ev.messageEn.lowercase().contains(needle) ||
-                    ev.messageFa.lowercase().contains(needle) ||
-                    ev.taskId?.lowercase()?.contains(needle) == true ||
-                    ev.correlationId?.lowercase()?.contains(needle) == true
+                    ev.source.contains(needle, ignoreCase = true) ||
+                    ev.messageEn.contains(needle, ignoreCase = true) ||
+                    ev.messageFa.contains(needle, ignoreCase = true) ||
+                    ev.taskId?.contains(needle, ignoreCase = true) == true ||
+                    ev.correlationId?.contains(needle, ignoreCase = true) == true
             }
             .take(limit.coerceAtLeast(1))
             .toList()

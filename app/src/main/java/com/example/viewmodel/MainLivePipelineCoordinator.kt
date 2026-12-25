@@ -778,32 +778,47 @@ internal class MainLivePipelineCoordinator(
         toolName: String,
         argumentsJson: String,
         authHeader: String? = null,
+        correlationId: String? = null,
+        approvalTicketId: String? = null,
         onCompleted: ((Result<String>) -> Unit)? = null
     ) {
         val snap = _uiState.value
         val isFa = snap.isPersian
         val server = snap.mcpServers.firstOrNull { it.id == serverId } ?: return
+        val corrId = correlationId?.takeIf { it.isNotBlank() } ?: "corr_mcp_live_${(1000..9999).random()}"
         mcpJob?.cancel()
         mcpJob = vm.vmScope.launch {
             _pipelineState.update { it.copy(mcpLiveLoading = true, mcpLiveError = null) }
-            val gatewayResult = unifiedMcpGateway.invokeTool(
+            val regResult = MainUnifiedRuntimeBinder.invokeRemoteMcpViaRegistry(
+                vm = vm,
+                serverId = serverId,
                 endpoint = server.endpoint,
                 toolName = toolName,
-                argumentsJson = argumentsJson,
+                payload = argumentsJson,
                 authHeader = authHeader,
                 projectId = snap.activeProjectId,
-                source = "MainLivePipelineCoordinator"
+                agentId = "conduit",
+                correlationId = corrId,
+                approvalTicketId = approvalTicketId,
+                userInitiated = approvalTicketId.isNullOrBlank()
             )
-            val result = if (gatewayResult.data != null) {
-                Result.success(gatewayResult.data)
+            val result = if (regResult.succeeded) {
+                Result.success(
+                    com.example.mcp.McpToolCallResult(
+                        toolName = toolName,
+                        isError = false,
+                        outputText = regResult.outputText,
+                        latencyMs = regResult.latencyMs.toInt().coerceAtLeast(1)
+                    )
+                )
             } else {
-                Result.failure(IllegalStateException(gatewayResult.errorMessage ?: "MCP tool call failed"))
+                Result.failure(IllegalStateException(regResult.errorMessage ?: "MCP tool call failed"))
             }
             result.onSuccess { call ->
                 val now = timeFormat.format(Date())
                 val formatted = "[$now] LIVE HTTP MCP tools/call '$toolName' (${call.latencyMs}ms):\n${call.outputText}"
                 vm.recordObservabilityEvent(
-                    correlationId = "corr_mcp_live_${(1000..9999).random()}",
+                    correlationId = corrId,
                     category = ObservabilityEventCategory.WORKFLOW_GRAPH,
                     workflowOrPhaseId = serverId,
                     agentOrAppId = server.name,

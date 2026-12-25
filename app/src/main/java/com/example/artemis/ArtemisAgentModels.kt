@@ -143,7 +143,7 @@ data class ArtemisScreenObservation(
      * Catches text mutations even when element count, IDs, and bounds appear unchanged.
      */
     fun contentSignature(): String {
-        val raw = buildString {
+        val raw = buildString(128 + elements.size * 48 + visibleTextSummary.length) {
             append(packageName.trim().lowercase(Locale.ROOT)).append('#')
             append(screenWidthPx).append('x').append(screenHeightPx).append('#')
             append(elements.size).append('#')
@@ -159,10 +159,21 @@ data class ArtemisScreenObservation(
                 append('|')
             }
             append("#TXT#")
-            append(visibleTextSummary.trim().replace(Regex("\\s+"), " "))
+            append(visibleTextSummary.trim().replace(WHITESPACE_REGEX, " "))
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        val hex = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    private companion object {
+        val WHITESPACE_REGEX = Regex("\\s+")
+        val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
     }
 
     /**

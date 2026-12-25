@@ -312,14 +312,23 @@ class DevenWave40UnifiedRuntimeAndSafetyTest {
             requiresApproval = true
         )
 
-        // Without approval, runtime pauses task and transitions lifecycle
-        val blocked = UnifiedAgentRuntime.dispatchTask(req, approvalGranted = false)
+        // Without approval ticket, runtime pauses task, opens ticket, and transitions lifecycle
+        val blocked = UnifiedAgentRuntime.dispatchTask(req)
         assertTrue(blocked.blockedForApproval)
         assertFalse(blocked.succeeded)
+        assertNotNull(blocked.approvalTicketId)
         assertEquals(AgentLifecycleState.AWAITING_APPROVAL, UnifiedAgentRuntime.agents.value["artemis"]?.lifecycleState)
 
-        // With explicit approval, runtime executes and completes
-        val completed = UnifiedAgentRuntime.dispatchTask(req, approvalGranted = true)
+        // With explicitly approved single-use ticket, runtime executes and completes
+        val ticketId = blocked.approvalTicketId!!
+        com.example.core.UnifiedApprovalEngine.resolveTicket(
+            approvalId = ticketId,
+            decision = com.example.core.UnifiedApprovalStatus.APPROVED_ONCE,
+            expectedAgentId = "artemis",
+            expectedSessionId = req.correlationId,
+            expectedStepId = req.taskId
+        )
+        val completed = UnifiedAgentRuntime.dispatchTask(req, approvalTicketId = ticketId)
         assertTrue(completed.succeeded)
         assertEquals(AgentLifecycleState.COMPLETED, UnifiedAgentRuntime.agents.value["artemis"]?.lifecycleState)
 

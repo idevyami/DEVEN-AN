@@ -135,6 +135,8 @@ object DevenPersistenceManager {
     const val MAX_ROUNDTABLE_HISTORY = 20
 
     private const val WRITE_DEBOUNCE_MS = 250L
+    private val SAFE_VAULT_TITLE_REGEX = Regex("[^a-zA-Z0-9آ-ی_\\-]")
+    private val SAFE_ASCII_ID_REGEX = Regex("[^a-zA-Z0-9_\\-]")
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private data class PendingWrite(val generation: Long, val action: () -> Unit)
 
@@ -254,11 +256,11 @@ object DevenPersistenceManager {
 
     internal fun buildSafeVaultFileName(note: ObsidianVaultNote, fallbackIndex: Int = 0): String {
         val sanitized = note.title
-            .replace(Regex("[^a-zA-Z0-9آ-ی_\\-]"), "_")
+            .replace(SAFE_VAULT_TITLE_REGEX, "_")
             .trim('_')
             .take(48)
         val base = sanitized.ifBlank {
-            note.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(32).ifBlank { "note_$fallbackIndex" }
+            note.id.replace(SAFE_ASCII_ID_REGEX, "_").take(32).ifBlank { "note_$fallbackIndex" }
         }
         return "$base.md"
     }
@@ -354,7 +356,7 @@ object DevenPersistenceManager {
             val canonicalDir = bundleDir.canonicalPath
             snapshot.forEachIndexed { idx, bundle ->
                 runCatching {
-                    val safeId = bundle.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(48).ifBlank { "bundle_$idx" }
+                    val safeId = bundle.id.replace(SAFE_ASCII_ID_REGEX, "_").take(48).ifBlank { "bundle_$idx" }
                     val target = File(bundleDir, "${safeId}_source_pack.md")
                     if (target.parentFile?.canonicalPath == canonicalDir) {
                         target.writeText(bundle.compiledDocument)
@@ -1145,9 +1147,10 @@ object DevenPersistenceManager {
         server: McpServerNode?,
         toolName: String,
         samplePayload: String,
-        state: MainUiState
+        state: MainUiState,
+        ctx: android.content.Context? = appContext()
     ): Pair<Int, String> = DevenPromptAndEvaluationEngine.executeRealMcpToolRpc(
-        serverId, server, toolName, samplePayload, state, appContext()
+        serverId, server, toolName, samplePayload, state, ctx ?: appContext()
     )
 
     fun collectRealSubsystemDiagnostics(state: MainUiState): List<OsSubsystem> =
@@ -1181,17 +1184,16 @@ object DevenPersistenceManager {
 
     fun saveSystemEventsJson(rawJson: String) {
         val ctx = appContext() ?: return
-        runCatching {
+        enqueueDebouncedWrite(KEY_SAVED_SYSTEM_EVENT_BUS_JSON) {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SAVED_SYSTEM_EVENT_BUS_JSON, rawJson)
                 .apply()
-        }.onFailure { err ->
-            Log.w(TAG, "Failed persisting system event bus snapshot", err)
         }
     }
 
     fun loadSystemEventsJson(): String {
+        flushPendingWriteForKey(KEY_SAVED_SYSTEM_EVENT_BUS_JSON)
         val ctx = appContext() ?: return ""
         return runCatching {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1204,17 +1206,16 @@ object DevenPersistenceManager {
 
     fun saveRuntimeSnapshotJson(rawJson: String) {
         val ctx = appContext() ?: return
-        runCatching {
+        enqueueDebouncedWrite(KEY_SAVED_RUNTIME_SNAPSHOT_JSON) {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
                 .apply()
-        }.onFailure { err ->
-            Log.w(TAG, "Failed persisting unified runtime snapshot", err)
         }
     }
 
     fun loadRuntimeSnapshotJson(): String {
+        flushPendingWriteForKey(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
         val ctx = appContext() ?: return ""
         return runCatching {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

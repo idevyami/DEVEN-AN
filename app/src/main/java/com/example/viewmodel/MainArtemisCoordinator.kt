@@ -76,6 +76,15 @@ internal class MainArtemisCoordinator(
         engine.refreshAccessibilityStatus()
     }
 
+    fun prepareContextAndNavigation(context: Context?, openArtemisScreen: Boolean) {
+        if (context != null) {
+            lastContext = context.applicationContext
+        }
+        if (openArtemisScreen) {
+            vm.selectScreen(AppScreen.ARTEMIS_AGENT)
+        }
+    }
+
     fun startMission(
         goal: String,
         origin: ArtemisOriginSource = ArtemisOriginSource.ARTEMIS_SCREEN,
@@ -85,12 +94,7 @@ internal class MainArtemisCoordinator(
         openArtemisScreen: Boolean = false,
         onMissionFinished: ((ArtemisSessionState) -> Unit)? = null
     ) {
-        if (context != null) {
-            lastContext = context.applicationContext
-        }
-        if (openArtemisScreen) {
-            vm.selectScreen(AppScreen.ARTEMIS_AGENT)
-        }
+        prepareContextAndNavigation(context, openArtemisScreen)
         engine.startMission(
             goal = goal,
             origin = origin,
@@ -158,13 +162,13 @@ internal class MainArtemisCoordinator(
                 subject = "External AI app takeover: ${profile.name}",
                 body = promptText.take(200)
             )
-            startMission(
+            prepareContextAndNavigation(context, openArtemisScreen = false)
+            MainUnifiedRuntimeBinder.dispatchArtemis(
+                vm = vm,
                 goal = aiGoal,
                 origin = origin,
-                context = context,
                 maxSteps = 10,
                 initialHint = "Target AI app package: ${profile.packageName}. Input selector hint: ${profile.inputFieldSelector}. Send button hint: ${profile.sendButtonSelector}.",
-                openArtemisScreen = false,
                 onMissionFinished = { finished ->
                     if (finished.phase == ArtemisSessionPhase.COMPLETED && finished.finalOutput.isNotBlank()) {
                         onArtemisExtracted?.invoke(finished.finalOutput)

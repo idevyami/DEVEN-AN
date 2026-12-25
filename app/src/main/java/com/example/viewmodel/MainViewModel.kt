@@ -383,6 +383,7 @@ class MainViewModel : ViewModel() {
 
     init {
         bootstrapInitialStateAndObservers()
+        MainUnifiedRuntimeBinder.bind(this)
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -639,7 +640,7 @@ class MainViewModel : ViewModel() {
     fun exportPromptToObsidianVault(promptId: String) = councilAndVaultCoordinator.exportPromptToObsidianVault(promptId)
     fun selectMcpServer(serverId: String) = councilAndVaultCoordinator.selectMcpServer(serverId)
     fun toggleMcpServerConnection(serverId: String) = councilAndVaultCoordinator.toggleMcpServerConnection(serverId)
-    fun invokeMcpToolRpc(serverId: String, toolName: String, samplePayload: String) = councilAndVaultCoordinator.invokeMcpToolRpc(serverId, toolName, samplePayload)
+    fun invokeMcpToolRpc(serverId: String, toolName: String, samplePayload: String, correlationId: String? = null) = councilAndVaultCoordinator.invokeMcpToolRpc(serverId, toolName, samplePayload, correlationId)
     fun registerCustomMcpServer(name: String, endpoint: String) = councilAndVaultCoordinator.registerCustomMcpServer(name, endpoint)
     fun selectObsidianNote(noteId: String) = councilAndVaultCoordinator.selectObsidianNote(noteId)
     fun addCustomObsidianNote(title: String, body: String, rawTags: String) = councilAndVaultCoordinator.addCustomObsidianNote(title, body, rawTags)
@@ -1169,14 +1170,16 @@ class MainViewModel : ViewModel() {
         maxSteps: Int = ArtemisSessionState.DEFAULT_MAX_STEPS,
         initialHint: String = "",
         openArtemisScreen: Boolean = false
-    ) = artemisCoordinator.startMission(
-        goal = goal,
-        origin = origin,
-        context = context,
-        maxSteps = maxSteps,
-        initialHint = initialHint,
-        openArtemisScreen = openArtemisScreen
-    )
+    ) {
+        artemisCoordinator.prepareContextAndNavigation(context, openArtemisScreen)
+        MainUnifiedRuntimeBinder.dispatchArtemis(
+            vm = this,
+            goal = goal,
+            origin = origin,
+            maxSteps = maxSteps,
+            initialHint = initialHint
+        )
+    }
 
     fun pauseArtemisMission() = artemisCoordinator.pauseMission()
     fun resumeArtemisMission() = artemisCoordinator.resumeMission()
@@ -1730,6 +1733,8 @@ class MainViewModel : ViewModel() {
         wave20Coordinator.cancelAll()
         wave21Coordinator.cancelAll()
         wave22Coordinator.cancelAll()
+        com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        com.example.core.DevenSystemEventBus.flushPersistence()
         DevenPersistenceManager.flushPendingWritesNow()
         DevenPersistenceManager.onPersistenceError = null
         super.onCleared()

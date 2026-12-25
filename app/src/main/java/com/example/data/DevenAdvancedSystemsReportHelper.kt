@@ -15,6 +15,10 @@ import java.io.FileOutputStream
  */
 internal object DevenAdvancedSystemsReportHelper {
 
+    private val CONFIDENCE_REGEX = Regex("confidence\\s*>=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+    private val STATUS_REGEX = Regex("status\\s*==\\s*(\\d+)", RegexOption.IGNORE_CASE)
+    private val RETRIES_REGEX = Regex("retries\\s*<=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+
     fun evaluateNodeConditionExpression(
         expression: String,
         confidenceScore: Int = 96,
@@ -34,7 +38,7 @@ internal object DevenAdvancedSystemsReportHelper {
         val checks = mutableListOf<String>()
 
         // Evaluate confidence >= X
-        Regex("confidence\\s*>=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(expr)?.let { m ->
+        CONFIDENCE_REGEX.find(expr)?.let { m ->
             val threshold = m.groupValues[1].toIntOrNull() ?: 80
             val ok = confidenceScore >= threshold
             passed = passed && ok
@@ -42,7 +46,7 @@ internal object DevenAdvancedSystemsReportHelper {
         }
 
         // Evaluate status == X
-        Regex("status\\s*==\\s*(\\d+)", RegexOption.IGNORE_CASE).find(expr)?.let { m ->
+        STATUS_REGEX.find(expr)?.let { m ->
             val expected = m.groupValues[1].toIntOrNull() ?: 200
             val ok = httpStatus == expected
             passed = passed && ok
@@ -50,7 +54,7 @@ internal object DevenAdvancedSystemsReportHelper {
         }
 
         // Evaluate retries <= X
-        Regex("retries\\s*<=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(expr)?.let { m ->
+        RETRIES_REGEX.find(expr)?.let { m ->
             val maxR = m.groupValues[1].toIntOrNull() ?: 2
             val ok = retryCount <= maxR
             passed = passed && ok

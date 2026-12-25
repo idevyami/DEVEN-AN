@@ -48,9 +48,9 @@ internal fun MainViewModel.bootstrapInitialStateAndObservers() {
 private fun MainViewModel.restoreLightweightPreferencesAndHistory() {
     runCatching {
         val savedPrefs = DevenPersistenceManager.loadUserPreferences()
-        L.isDarkTheme = savedPrefs.isDarkTheme
-        L.isPersian = savedPrefs.isPersian
-        L.isAdvancedProMode = savedPrefs.isAdvancedProMode
+        if (L.isDarkTheme != savedPrefs.isDarkTheme) L.isDarkTheme = savedPrefs.isDarkTheme
+        if (L.isPersian != savedPrefs.isPersian) L.isPersian = savedPrefs.isPersian
+        if (L.isAdvancedProMode != savedPrefs.isAdvancedProMode) L.isAdvancedProMode = savedPrefs.isAdvancedProMode
         _hasCompletedOnboarding.value = savedPrefs.hasCompletedOnboarding
         val restoredRoute = CommandDispatchRoute.entries.firstOrNull {
             it.name == savedPrefs.activeCommandRouteName

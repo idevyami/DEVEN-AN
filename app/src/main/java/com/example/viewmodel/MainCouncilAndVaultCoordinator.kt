@@ -7,11 +7,14 @@ import com.example.automation.TeachModeAppSignature
 import com.example.automation.TeachModeRegistry
 import com.example.automation.WorkflowAccessibilityService
 import com.example.core.AgentLifecycleState
+import com.example.core.AgentTaskRequest
+import com.example.core.DevenEventSeverity
 import com.example.core.DevenSystemEventBus
 import com.example.core.DevenSystemEventType
 import com.example.core.ProjectContextEngine
 import com.example.core.UnifiedAgentRuntime
 import com.example.data.DevenPersistenceManager
+import com.example.models.CompiledPromptArtifact
 import com.example.mcp.UnifiedMcpGateway
 import com.example.models.AutomationStageState
 import com.example.models.CouncilDeliberationMode
@@ -30,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -126,20 +130,21 @@ internal class MainCouncilAndVaultCoordinator(
     }
 
     fun executeMultiAppCouncilDeliberation(rawTopic: String) {
+        MainUnifiedRuntimeBinder.dispatchCouncil(vm, rawTopic)
+    }
+
+    internal fun executeMultiAppCouncilDeliberationDirect(
+        rawTopic: String,
+        correlationId: String = "council_${System.currentTimeMillis()}",
+        taskId: String? = null
+    ) {
         councilJob?.cancel()
         val topic = rawTopic.trim().ifBlank { _uiState.value.councilTopic }
         val isFa = _uiState.value.isPersian
-
-        val councilCorrId = "council_${System.currentTimeMillis()}"
         val activeProjId = _uiState.value.activeProjectId.takeIf { it.isNotBlank() }
-        UnifiedAgentRuntime.transitionLifecycle(
-            agentId = "council",
-            nextState = AgentLifecycleState.RUNNING,
-            projectId = activeProjId,
-            correlationId = councilCorrId
-        )
 
         councilJob = vm.vmScope.launch {
+            try {
             vm.livePipelineCoordinator.setCouncilAiError(null)
             _uiState.update { state ->
                 state.copy(
@@ -153,6 +158,14 @@ internal class MainCouncilAndVaultCoordinator(
                     }
                 )
             }
+
+            // Read active project context strictly through SharedToolRegistry
+            MainUnifiedRuntimeBinder.invokeContextSnapshotTool(
+                vm = vm,
+                projectId = activeProjId,
+                agentId = "council",
+                correlationId = correlationId
+            )
 
             val (sharedVaultContext, _) = vm.livePipelineCoordinator.buildSharedVaultContextPack(topic, maxChars = 1800)
             val phasesSnapshot = _uiState.value.councilPhases
@@ -207,13 +220,15 @@ internal class MainCouncilAndVaultCoordinator(
                             lastStatusBanner = errMsg
                         )
                     }
-                    UnifiedAgentRuntime.transitionLifecycle(
+                    UnifiedAgentRuntime.completeAsyncTask(
                         agentId = "council",
-                        nextState = AgentLifecycleState.FAILED,
+                        correlationId = correlationId,
+                        taskId = taskId,
                         projectId = activeProjId,
-                        correlationId = councilCorrId
+                        terminalState = AgentLifecycleState.FAILED,
+                        summaryFa = errMsg,
+                        summaryEn = errMsg
                     )
-                    DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
                     return@launch
                 }
 
@@ -268,13 +283,15 @@ internal class MainCouncilAndVaultCoordinator(
                     ?: if (isFa) "تولید جمع‌بندی نهایی شورا با Gemini زنده ناموفق بود." else "Live Gemini council verdict synthesis failed."
                 vm.livePipelineCoordinator.setCouncilAiError(errMsg)
                 _uiState.update { it.copy(isCouncilRunning = false, lastStatusBanner = errMsg) }
-                UnifiedAgentRuntime.transitionLifecycle(
+                UnifiedAgentRuntime.completeAsyncTask(
                     agentId = "council",
-                    nextState = AgentLifecycleState.FAILED,
+                    correlationId = correlationId,
+                    taskId = taskId,
                     projectId = activeProjId,
-                    correlationId = councilCorrId
+                    terminalState = AgentLifecycleState.FAILED,
+                    summaryFa = errMsg,
+                    summaryEn = errMsg
                 )
-                DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
                 return@launch
             }
 
@@ -304,13 +321,15 @@ internal class MainCouncilAndVaultCoordinator(
                     }
                 )
             }
-            UnifiedAgentRuntime.transitionLifecycle(
+            UnifiedAgentRuntime.completeAsyncTask(
                 agentId = "council",
-                nextState = AgentLifecycleState.COMPLETED,
+                correlationId = correlationId,
+                taskId = taskId,
                 projectId = activeProjId,
-                correlationId = councilCorrId
+                terminalState = AgentLifecycleState.COMPLETED,
+                summaryFa = "هم‌اندیشی شورا با موفقیت تکمیل شد.",
+                summaryEn = "Council deliberation completed across all phases."
             )
-            DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
 
             // Auto-Pipeline: Sync Council verdict into Obsidian Vault & promote action items to Project Tasks
             vm.livePipelineCoordinator.publishOutputToSharedVaultPipeline(
@@ -331,6 +350,19 @@ internal class MainCouncilAndVaultCoordinator(
                     summaryFa = "${topActions.size} اقدام مصوب شورا به‌طور خودکار به وظایف پروژه فعال اضافه شد.",
                     summaryEn = "Auto-promoted ${topActions.size} Council action steps into active project tasks."
                 )
+            }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isCouncilRunning = false) }
+                UnifiedAgentRuntime.completeAsyncTask(
+                    agentId = "council",
+                    correlationId = correlationId,
+                    taskId = taskId,
+                    projectId = activeProjId,
+                    terminalState = AgentLifecycleState.STOPPED,
+                    summaryFa = "هم‌اندیشی شورا متوقف/لغو شد.",
+                    summaryEn = "Council deliberation cancelled."
+                )
+                throw ce
             }
         }
     }
@@ -726,53 +758,81 @@ internal class MainCouncilAndVaultCoordinator(
 
     fun compileNewPromptArtifact(directive: String) {
         val state = _uiState.value
-        val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
-            ?: state.projects.firstOrNull()
+        val activeProjectId = state.projects.firstOrNull { it.id == state.activeProjectId }?.id
+            ?: state.projects.firstOrNull()?.id
             ?: return
+        val corrId = "forge_${System.currentTimeMillis()}"
+        if (UnifiedAgentRuntime.hasHandlerBound("forge")) {
+            runBlocking {
+                UnifiedAgentRuntime.dispatchTask(
+                    AgentTaskRequest(
+                        correlationId = corrId,
+                        targetAgentId = "forge",
+                        projectId = activeProjectId,
+                        objective = directive,
+                        requiresApproval = false
+                    )
+                )
+            }
+        } else {
+            compileNewPromptArtifactDirect(directive = directive, projectIdOverride = activeProjectId)
+        }
+    }
+
+    internal fun compileNewPromptArtifactDirect(
+        directive: String,
+        projectIdOverride: String? = null,
+        titleOverride: String? = null,
+        versionTagOverride: String? = null,
+        useAllScopedMemoriesFallback: Boolean = false,
+        includeAllMcpServers: Boolean = false
+    ): CompiledPromptArtifact? {
+        val state = _uiState.value
+        val activeProject = projectIdOverride?.let { pid -> state.projects.firstOrNull { it.id == pid } }
+            ?: state.projects.firstOrNull { it.id == state.activeProjectId }
+            ?: state.projects.firstOrNull()
+            ?: return null
         val scopedMemories = ProjectContextEngine.buildSnapshot(state, projectId = activeProject.id)?.relatedMemories
             ?: emptyList()
         val injectedMemories = scopedMemories.filter { state.selectedContextMemoryIds.contains(it.id) }
-            .ifEmpty { scopedMemories.take(2) }
-        val connectedMcp = state.mcpServers.filter { it.isConnected }
+            .ifEmpty { if (useAllScopedMemoriesFallback) scopedMemories else scopedMemories.take(2) }
+        val mcpServers = if (includeAllMcpServers) state.mcpServers else state.mcpServers.filter { it.isConnected }
 
-        val forgeCorrId = "forge_${System.currentTimeMillis()}"
-        UnifiedAgentRuntime.transitionLifecycle(
-            agentId = "forge",
-            nextState = AgentLifecycleState.RUNNING,
-            projectId = activeProject.id,
-            correlationId = forgeCorrId
-        )
-
-        val artifact = DevenPersistenceManager.compileMultiAgentPrompt(
+        val baseArtifact = DevenPersistenceManager.compileMultiAgentPrompt(
             directive = directive,
             target = state.selectedTargetAgent,
             project = activeProject,
             injectedMemories = injectedMemories,
-            connectedMcpServers = connectedMcp,
+            connectedMcpServers = mcpServers,
             isPersian = state.isPersian
+        )
+        val artifact = baseArtifact.copy(
+            title = titleOverride?.takeIf { it.isNotBlank() } ?: baseArtifact.title,
+            versionTag = versionTagOverride?.takeIf { it.isNotBlank() } ?: baseArtifact.versionTag
         )
 
         _uiState.update { current ->
             val updatedPrompts = listOf(artifact) + current.compiledPrompts
             DevenPersistenceManager.saveCompiledPrompts(updatedPrompts)
+            DevenPersistenceManager.recordHybridTierSync(updatedPrompts.size + current.memories.size)
             current.copy(
-                spatialMode = SpatialPlaceMode.FORGE_SYNTHESIS,
+                spatialMode = if (titleOverride == null) SpatialPlaceMode.FORGE_SYNTHESIS else current.spatialMode,
                 compiledPrompts = updatedPrompts,
                 activePromptArtifactId = artifact.id,
-                lastStatusBanner = if (current.isPersian) {
+                lastStatusBanner = if (titleOverride != null) {
+                    if (current.isPersian) {
+                        "یافته‌های شورای ۹ اپ با حفظ منشأ (Provenance) به پرامپت اجرایی ${current.selectedTargetAgent.displayName} تبدیل شد."
+                    } else {
+                        "Compiled 9-App Council findings with full provenance into ${current.selectedTargetAgent.displayName} prompt."
+                    }
+                } else if (current.isPersian) {
                     "پرامپت چندایجنتی برای ${artifact.targetAgent.displayName} کامپایل و در حافظه ذخیره شد (${artifact.estimatedTokens} توکن)."
                 } else {
                     "Compiled & persisted multi-agent prompt for ${artifact.targetAgent.displayName} (${artifact.estimatedTokens} tokens)."
                 }
             )
         }
-        UnifiedAgentRuntime.transitionLifecycle(
-            agentId = "forge",
-            nextState = AgentLifecycleState.COMPLETED,
-            projectId = activeProject.id,
-            correlationId = forgeCorrId
-        )
-        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
+        return artifact
     }
 
     fun selectPromptArtifact(promptId: String) {
@@ -825,70 +885,91 @@ internal class MainCouncilAndVaultCoordinator(
         }
     }
 
-    fun invokeMcpToolRpc(serverId: String, toolName: String, samplePayload: String) {
+    fun invokeMcpToolRpc(
+        serverId: String,
+        toolName: String,
+        samplePayload: String,
+        correlationId: String? = null
+    ) {
         val now = timeFormat.format(Date())
         val currentSnap = _uiState.value
         val targetServer = currentSnap.mcpServers.firstOrNull { it.id == serverId }
+        val mcpCorrId = correlationId?.takeIf { it.isNotBlank() } ?: "corr_mcp_${(1000..9999).random()}"
 
-        // Remote HTTP/HTTPS servers route directly through UnifiedMcpGateway -> live JSON-RPC 2.0 over HTTP/SSE!
+        // Remote HTTP/HTTPS servers route through LivePipeline -> SharedToolRegistry(mcp.remote_call)
         if (targetServer != null && UnifiedMcpGateway.isRemoteHttpEndpoint(targetServer.endpoint)) {
             vm.livePipelineCoordinator.callLiveMcpTool(
                 serverId = serverId,
                 toolName = toolName,
-                argumentsJson = samplePayload
+                argumentsJson = samplePayload,
+                correlationId = mcpCorrId
             )
             return
         }
 
-        val (measuredLatencyMs, rpcOutput) = DevenPersistenceManager.executeRealMcpToolRpc(
-            serverId = serverId,
-            server = targetServer,
-            toolName = toolName,
-            samplePayload = samplePayload,
-            state = currentSnap
-        )
-
-        vm.recordObservabilityEvent(
-            correlationId = "corr_mcp_${(1000..9999).random()}",
-            category = ObservabilityEventCategory.WORKFLOW_GRAPH,
-            workflowOrPhaseId = serverId,
-            agentOrAppId = targetServer?.name ?: serverId,
-            provider = "MCP JSON-RPC 2.0",
-            operation = "TOOLS_CALL_$toolName",
-            durationMs = measuredLatencyMs.toLong(),
-            executionOrigin = targetServer?.transportType ?: "LOCAL_IPC",
-            resultState = "200_OK",
-            confidencePercent = 100,
-            rawDetail = "Executed MCP tool '$toolName' on $serverId (${measuredLatencyMs}ms)"
-        )
-
-        DevenSystemEventBus.emit(
-            type = DevenSystemEventType.MCP_TOOL_INVOKED,
-            source = "ConduitMcpBridge",
-            projectId = currentSnap.activeProjectId,
-            messageFa = "ابزار محلی MCP «$toolName» روی «${targetServer?.name ?: serverId}» در ${measuredLatencyMs}ms اجرا شد.",
-            messageEn = "Executed local MCP tool '$toolName' on '${targetServer?.name ?: serverId}' in ${measuredLatencyMs}ms."
-        )
-
-        _uiState.update { state ->
-            state.copy(
-                spatialMode = SpatialPlaceMode.CONDUIT_MCP_PULSE,
-                mcpServers = state.mcpServers.map { s ->
-                    if (s.id == serverId) {
-                        s.copy(
-                            isConnected = true,
-                            latencyMs = measuredLatencyMs,
-                            lastRpcOutput = rpcOutput
-                        )
-                    } else s
-                },
-                mcpRpcHistory = listOf("[$now] $serverId/$toolName -> 200 OK (${measuredLatencyMs}ms)") + state.mcpRpcHistory.take(19),
-                lastStatusBanner = if (state.isPersian) {
-                    "ابزار واقعی MCP «$toolName» در ${measuredLatencyMs}ms اجرا و خروجی ثبت شد."
-                } else {
-                    "Executed real MCP tool '$toolName' in ${measuredLatencyMs}ms (200 OK)."
-                }
+        vm.vmScope.launch {
+            val regResult = MainUnifiedRuntimeBinder.invokeLocalMcpViaRegistry(
+                vm = vm,
+                serverId = serverId,
+                toolName = toolName,
+                payload = samplePayload,
+                projectId = currentSnap.activeProjectId,
+                agentId = "conduit",
+                correlationId = mcpCorrId
             )
+            val measuredLatencyMs = regResult.latencyMs.toInt().coerceAtLeast(1)
+            val rpcOutput = regResult.outputText.ifBlank { regResult.errorMessage.orEmpty() }
+            val parsedResult = runCatching { org.json.JSONObject(rpcOutput).optJSONObject("result") }.getOrNull()
+            val isLocalError = regResult.availability == com.example.core.ToolAvailabilityStatus.UNAVAILABLE
+            val localMode = parsedResult?.optString("executionMode", regResult.availability.badge).orEmpty().ifBlank { regResult.availability.badge }
+            val resultState = when {
+                isLocalError -> parsedResult?.optString("status", "ERROR").orEmpty().ifBlank { "ERROR" }
+                regResult.availability == com.example.core.ToolAvailabilityStatus.LOCAL_NATIVE -> "LOCAL_NATIVE_SUCCESS"
+                else -> "SIMULATED"
+            }
+
+            vm.recordObservabilityEvent(
+                correlationId = mcpCorrId,
+                category = ObservabilityEventCategory.WORKFLOW_GRAPH,
+                workflowOrPhaseId = serverId,
+                agentOrAppId = targetServer?.name ?: serverId,
+                provider = "MCP JSON-RPC 2.0",
+                operation = "TOOLS_CALL_$toolName",
+                durationMs = measuredLatencyMs.toLong(),
+                executionOrigin = localMode,
+                resultState = resultState,
+                confidencePercent = if (isLocalError) 0 else if (resultState == "SIMULATED") 60 else 100,
+                rawDetail = "Local MCP tool '$toolName' on $serverId ended with $resultState (${measuredLatencyMs}ms)"
+            )
+
+            _uiState.update { state ->
+                state.copy(
+                    spatialMode = SpatialPlaceMode.CONDUIT_MCP_PULSE,
+                    mcpServers = state.mcpServers.map { s ->
+                        if (s.id == serverId) {
+                            s.copy(
+                                isConnected = !isLocalError,
+                                latencyMs = measuredLatencyMs,
+                                lastRpcOutput = rpcOutput
+                            )
+                        } else s
+                    },
+                    mcpRpcHistory = listOf("[$now] $serverId/$toolName -> $resultState (${measuredLatencyMs}ms)") + state.mcpRpcHistory.take(19),
+                    lastStatusBanner = if (state.isPersian) {
+                        when (resultState) {
+                            "LOCAL_NATIVE_SUCCESS" -> "ابزار محلی واقعی MCP «$toolName» در ${measuredLatencyMs}ms اجرا شد."
+                            "SIMULATED" -> "ابزار محلی MCP «$toolName» در حالت شبیه‌سازی ($resultState) اجرا شد."
+                            else -> "اجرای ابزار محلی MCP «$toolName» ناموفق بود ($resultState)."
+                        }
+                    } else {
+                        when (resultState) {
+                            "LOCAL_NATIVE_SUCCESS" -> "Executed local native MCP tool '$toolName' in ${measuredLatencyMs}ms."
+                            "SIMULATED" -> "Local MCP tool '$toolName' ran in SIMULATED mode (${measuredLatencyMs}ms)."
+                            else -> "Local MCP tool '$toolName' failed ($resultState)."
+                        }
+                    }
+                )
+            }
         }
     }
 

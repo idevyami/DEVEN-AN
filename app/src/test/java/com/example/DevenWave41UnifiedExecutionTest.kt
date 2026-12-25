@@ -130,19 +130,46 @@ class DevenWave41UnifiedExecutionTest {
         assertTrue(SharedToolRegistry.toolsForTier(ToolPermissionTier.READ_ONLY).any { it.toolId == "local.context_snapshot" })
         assertTrue(SharedToolRegistry.toolsForTier(ToolPermissionTier.OS_CONTROL).any { it.toolId == "artemis.os_action" })
 
+        // Bind a real AVAILABLE test executor on mcp.remote_call (bootstrapDefaults are honestly UNAVAILABLE)
+        SharedToolRegistry.registerTool(
+            SharedToolDescriptor(
+                toolId = "mcp.remote_call",
+                displayName = "MCP Remote Tool Call",
+                description = "Test executor",
+                origin = SharedToolOrigin.MCP,
+                permissionTier = ToolPermissionTier.EXTERNAL_SEND,
+                requiresApproval = true,
+                availability = com.example.core.ToolAvailabilityStatus.AVAILABLE
+            )
+        ) { req ->
+            SharedToolInvocationResult(
+                toolId = req.toolId,
+                succeeded = true,
+                outputText = "ok:${req.taskId}"
+            )
+        }
+
         val blocked = SharedToolRegistry.invokeTool(
             SharedToolInvocationRequest(
                 toolId = "mcp.remote_call",
                 agentId = "workflow",
                 projectId = "proj_astro",
                 correlationId = "corr_tool_41",
-                taskId = "node_mcp_1",
-                approvalGranted = false
+                taskId = "node_mcp_1"
             )
         )
         assertTrue(blocked.blockedForApproval)
         assertFalse(blocked.succeeded)
-        assertNotNull(blocked.approvalTicketId)
+        val ticketId = blocked.approvalTicketId
+        assertNotNull(ticketId)
+
+        UnifiedApprovalEngine.resolveTicket(
+            approvalId = ticketId!!,
+            decision = UnifiedApprovalStatus.APPROVED_ONCE,
+            expectedAgentId = "workflow",
+            expectedSessionId = "corr_tool_41",
+            expectedStepId = "node_mcp_1"
+        )
 
         val approved = SharedToolRegistry.invokeTool(
             SharedToolInvocationRequest(
@@ -151,7 +178,7 @@ class DevenWave41UnifiedExecutionTest {
                 projectId = "proj_astro",
                 correlationId = "corr_tool_41",
                 taskId = "node_mcp_1",
-                approvalGranted = true
+                approvalTicketId = ticketId
             )
         )
         assertTrue(approved.succeeded)
@@ -321,7 +348,7 @@ class DevenWave41UnifiedExecutionTest {
             assertEquals(AgentLifecycleState.COMPLETED, UnifiedAgentRuntime.agents.value["artemis"]?.lifecycleState)
             assertEquals(0, UnifiedApprovalEngine.pendingTickets().size)
             val resolvedTicket = UnifiedApprovalEngine.tickets.value.first { it.approvalId == openTickets.first().approvalId }
-            assertEquals(UnifiedApprovalStatus.APPROVED_ONCE, resolvedTicket.status)
+            assertEquals(UnifiedApprovalStatus.CONSUMED, resolvedTicket.status)
         } finally {
             testScope.cancel()
         }

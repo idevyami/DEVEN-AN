@@ -505,7 +505,7 @@ internal class MainSkillStudioCoordinator(
                     val artemisGoal = resolvedPayload.ifBlank {
                         if (_uiState.value.isPersian) step.titleFa else step.titleEn
                     }
-                    vm.artemisCoordinator.startMission(
+                    vm.startArtemisMission(
                         goal = artemisGoal,
                         origin = ArtemisOriginSource.SKILL_PLAYBACK,
                         context = context,

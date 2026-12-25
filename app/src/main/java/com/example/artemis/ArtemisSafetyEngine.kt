@@ -427,8 +427,7 @@ object ArtemisSafetyEngine {
         "com.deepseek.chat",
         "com.microsoft.copilot",
         "ai.x.grok",
-        "ai.qwenlm.chat.android",
-        "md.obsidian"
+        "ai.qwenlm.chat.android"
     )
 
     private val messagingPackages = setOf(

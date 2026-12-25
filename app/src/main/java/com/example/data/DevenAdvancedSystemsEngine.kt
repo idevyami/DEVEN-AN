@@ -130,6 +130,11 @@ object DevenAdvancedSystemsEngine {
     private const val FTS_DB_NAME = "deven_knowledge_fts.db"
     private const val FTS_DB_VERSION = 2
     internal const val FTS_TABLE = "deven_fts_index"
+    private val FTS_STRIP_REGEX = Regex("[\"'()*^:]")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val SAFE_ENTRY_NAME_REGEX = Regex("[^a-zA-Z0-9_\\-]")
+    private val GITHUB_NAME_REGEX = Regex("\"name\"\\s*:\\s*\"([^\"]+)\"")
+    private val GITHUB_SHA_REGEX = Regex("\"sha\"\\s*:\\s*\"([0-9a-f]{7,40})\"")
 
     @Volatile
     private var ftsHelper: DevenFtsSqliteHelper? = null
@@ -389,8 +394,8 @@ object DevenAdvancedSystemsEngine {
                 } else {
                     // 1) Try FTS4 MATCH query first
                     val sanitizedTokens = trimmed
-                        .replace(Regex("[\"'()*^:]"), " ")
-                        .split(Regex("\\s+"))
+                        .replace(FTS_STRIP_REGEX, " ")
+                        .split(WHITESPACE_REGEX)
                         .filter { it.isNotBlank() }
                         .joinToString(" ") { "$it*" }
 
@@ -516,7 +521,7 @@ object DevenAdvancedSystemsEngine {
     }
 
     private fun buildSnippet(body: String, query: String): String {
-        val clean = body.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+        val clean = body.replace("\n", " ").replace(WHITESPACE_REGEX, " ").trim()
         if (clean.length <= 150) return clean
         if (query.isBlank()) return clean.take(150) + "…"
         val idx = clean.lowercase().indexOf(query.lowercase())
@@ -539,7 +544,7 @@ object DevenAdvancedSystemsEngine {
     ): TerminalHistoryEntry {
         val startNs = System.nanoTime()
         val cmdTrimmed = rawCommand.trim()
-        val parts = cmdTrimmed.split(Regex("\\s+"))
+        val parts = cmdTrimmed.split(WHITESPACE_REGEX)
         val verb = parts.firstOrNull()?.lowercase() ?: "help"
         val arg1 = parts.getOrNull(1) ?: ""
         val restArgs = if (parts.size > 2) parts.drop(2).joinToString(" ") else ""
@@ -856,7 +861,7 @@ object DevenAdvancedSystemsEngine {
 
                 // 3) Package all Obsidian Notes
                 state.obsidianNotes.forEachIndexed { idx, note ->
-                    val safeName = note.title.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "note_$idx" }
+                    val safeName = note.title.replace(SAFE_ENTRY_NAME_REGEX, "_").ifBlank { "note_$idx" }
                     zos.putNextEntry(ZipEntry("obsidian_vault/$safeName.md"))
                     val fullMd = "${note.yamlFrontmatter}\n\n${note.markdownBody}\n"
                     zos.write(fullMd.toByteArray(Charsets.UTF_8))
@@ -866,7 +871,7 @@ object DevenAdvancedSystemsEngine {
 
                 // 4) Package all Compiled Prompts
                 state.compiledPrompts.forEachIndexed { idx, prompt ->
-                    val safeName = prompt.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "prompt_$idx" }
+                    val safeName = prompt.id.replace(SAFE_ENTRY_NAME_REGEX, "_").ifBlank { "prompt_$idx" }
                     zos.putNextEntry(ZipEntry("prompts/${safeName}_${prompt.versionTag}.xml"))
                     zos.write(prompt.compiledContent.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
@@ -929,10 +934,8 @@ object DevenAdvancedSystemsEngine {
             if (code in 200..299) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
-                val nameRegex = Regex("\"name\"\\s*:\\s*\"([^\"]+)\"")
-                val shaRegex = Regex("\"sha\"\\s*:\\s*\"([0-9a-f]{7,40})\"")
-                val names = nameRegex.findAll(body).map { it.groupValues[1] }.take(12).toList()
-                val firstSha = shaRegex.find(body)?.groupValues?.get(1)?.take(10) ?: "a9f4c2e10b"
+                val names = GITHUB_NAME_REGEX.findAll(body).map { it.groupValues[1] }.take(12).toList()
+                val firstSha = GITHUB_SHA_REGEX.find(body)?.groupValues?.get(1)?.take(10) ?: "a9f4c2e10b"
                 if (names.isNotEmpty()) {
                     return GitHubRepoInspectionResult(
                         repoSlug = cleanSlug,

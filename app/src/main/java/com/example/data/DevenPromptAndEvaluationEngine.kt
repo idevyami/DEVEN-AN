@@ -40,6 +40,11 @@ import java.util.UUID
 object DevenPromptAndEvaluationEngine {
 
     private val isoFormat = DevenDateFormats.isoDateTime
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val NUMBER_REGEX = Regex("([0-9]+(?:\\.[0-9]+)?)")
+    private val SAFE_VAULT_NAME_REGEX = Regex("[^a-zA-Z0-9آ-ی_\\-]")
+    private val SAFE_IDENTIFIER_REGEX = Regex("[^a-zA-Z0-9آ-ی]+")
+    private val WIKILINK_REGEX = Regex("\\[\\[([^\\[\\]]+)\\]\\]")
 
     private data class Quadruple<A, B, C, D>(
         val first: A,
@@ -320,7 +325,7 @@ Focus the Deep Dive discussion on these three pillars:
             """.trimIndent()
         }
 
-        val wordCount = doc.split(Regex("\\s+")).size
+        val wordCount = doc.split(WHITESPACE_REGEX).size
         return NotebookLmSourceBundle(
             id = "nlm_${System.currentTimeMillis()}",
             title = if (isPersian) "بسته مرجع NotebookLM • ${project.name}" else "NotebookLM Grounding Pack • ${project.name}",
@@ -363,7 +368,7 @@ Focus the Deep Dive discussion on these three pillars:
         tokenBudgetLimit: Int
     ): ContextSelectionState {
         val cleanQuery = queryFilter.trim().lowercase()
-        val queryTerms = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+        val queryTerms = cleanQuery.split(WHITESPACE_REGEX).filter { it.length >= 2 }
 
         val scoredPacks = memories.map { pack ->
             val rawTokens = parseEstimatedTokenCount(pack.tokenSize)
@@ -412,7 +417,7 @@ Focus the Deep Dive discussion on these three pillars:
 
     private fun parseEstimatedTokenCount(tokenSizeLabel: String): Int {
         val normalized = tokenSizeLabel.uppercase().trim()
-        val numMatch = Regex("([0-9]+(?:\\.[0-9]+)?)").find(normalized)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val numMatch = NUMBER_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toFloatOrNull()
             ?: return 950
         return if (normalized.contains("K")) {
             (numMatch * 1000f).toInt()
@@ -750,6 +755,18 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
         val now = DevenDateFormats.nowTime()
         val rpcId = (System.currentTimeMillis() % 9000 + 1000).toInt()
 
+        var isError = false
+        var operationStatus = "SUCCESS"
+        var rpcStatus = "SIMULATED"
+        var executionMode = if (toolName == "upsert_obsidian_note" && ctx != null) {
+            "LOCAL_NATIVE"
+        } else {
+            "LOCAL_SIMULATED"
+        }
+        if (executionMode == "LOCAL_NATIVE") {
+            rpcStatus = "LOCAL_NATIVE_SUCCESS"
+        }
+
         val resultDetailJson: JSONObject = try {
             val payloadObj = try {
                 JSONObject(samplePayload)
@@ -773,7 +790,7 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                         if (!vaultDir.exists()) vaultDir.mkdirs()
                         val safeFile = File(
                             vaultDir,
-                            noteTitle.replace(Regex("[^a-zA-Z0-9آ-ی_\\-]"), "_").take(48) + ".md"
+                            noteTitle.replace(SAFE_VAULT_NAME_REGEX, "_").take(48) + ".md"
                         )
                         val yamlHeader = "---\ntitle: \"$noteTitle\"\nfolder: \"$folder\"\nsynced_via: \"MCP-JSON-RPC-2.0\"\nupdated: \"$now\"\n---\n\n"
                         safeFile.writeText(yamlHeader + contentBody)
@@ -861,22 +878,31 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                 }
 
                 else -> {
+                    isError = true
+                    operationStatus = "UNSUPPORTED"
+                    rpcStatus = "UNSUPPORTED_LOCAL_TOOL"
+                    executionMode = "LOCAL_SIMULATED"
                     val activeProj = state.projects.firstOrNull { it.id == state.activeProjectId }
                         ?: state.projects.firstOrNull()
                     JSONObject().apply {
+                        put("status", "UNSUPPORTED_LOCAL_TOOL")
                         put("toolExecuted", toolName)
                         put("serverEndpoint", server?.endpoint ?: "local://deven-conduit")
                         put("projectScope", activeProj?.name ?: "DEVEN")
                         put("syncedNotesCount", state.obsidianNotes.size)
                         put("syncedPromptsCount", state.compiledPrompts.size)
-                        put("verification", "JSON-RPC 2.0 Schema Verified")
+                        put("error", "No remote MCP server or local handler is implemented for '$toolName'.")
                     }
                 }
             }
         } catch (e: Exception) {
+            isError = true
+            operationStatus = "FAILED"
+            rpcStatus = "ERROR"
+            executionMode = "LOCAL_SIMULATED"
             JSONObject().apply {
-                put("status", "FALLBACK_SAFE")
-                put("detail", e.message ?: "Executed cleanly with local state")
+                put("status", "ERROR")
+                put("detail", e.message ?: "Local MCP tool execution failed")
             }
         }
 
@@ -897,7 +923,9 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
             put(
                 "result",
                 JSONObject().apply {
-                    put("status", "SUCCESS")
+                    put("status", rpcStatus)
+                    put("executionMode", executionMode)
+                    put("operationStatus", operationStatus)
                     put("latencyMs", elapsedMs)
                     put("data", resultDetailJson)
                     put(
@@ -909,7 +937,7 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                             }
                         )
                     )
-                    put("isError", false)
+                    put("isError", isError)
                 }
             )
         }.toString(2)
@@ -1049,7 +1077,7 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
         }
 
         val safeIdentifier = promptText
-            .replace(Regex("[^a-zA-Z0-9آ-ی]+"), "_")
+            .replace(SAFE_IDENTIFIER_REGEX, "_")
             .trim('_')
             .take(24)
             .ifEmpty { "deven_directive" }
@@ -1070,8 +1098,7 @@ suspend fun execute_${safeIdentifier}(viewModel: MainViewModel) {
         markdown: String,
         fallbackLinks: List<String> = listOf("[[DEVEN-Core-Architecture]]", "[[MCP-Conduit-Bridge]]")
     ): List<String> {
-        val regex = Regex("\\[\\[([^\\[\\]]+)\\]\\]")
-        val extracted = regex.findAll(markdown)
+        val extracted = WIKILINK_REGEX.findAll(markdown)
             .map { "[[${it.groupValues[1].trim()}]]" }
             .filter { it.length > 4 }
             .distinct()

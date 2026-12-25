@@ -20,6 +20,10 @@ class NexusApplication : Application() {
         if (restoredRuntime.isNotBlank()) {
             com.example.core.UnifiedAgentRuntime.importSnapshotJson(restoredRuntime)
         }
+        com.example.core.UnifiedAgentRuntime.attachSnapshotSink { json ->
+            DevenPersistenceManager.saveRuntimeSnapshotJson(json)
+        }
+        com.example.viewmodel.MainUnifiedRuntimeBinder.attachAppContext(this)
     }
 
     companion object {
