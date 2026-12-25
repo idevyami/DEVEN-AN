@@ -260,6 +260,7 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             activeViewModel?.onAppBackgrounded()
         }
+        com.example.core.UnifiedAgentRuntime.flushSnapshot()
         DevenPersistenceManager.flushPendingWritesNow()
     }
 

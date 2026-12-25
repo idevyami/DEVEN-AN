@@ -283,6 +283,16 @@ object UnifiedAgentRuntime {
     }
 
     /**
+     * Advances only the in-memory monotonic allocation counter so the next runtime mutation
+     * receives a version strictly greater than [minVersion], without altering [lastPersistedVersion]
+     * or clearing [snapshotDirty].
+     */
+    internal fun bumpSnapshotVersionAtLeast(minVersion: Long) {
+        if (minVersion <= 0L) return
+        snapshotVersion.updateAndGet { prev -> maxOf(prev, minVersion) }
+    }
+
+    /**
      * Attaches an explicit async-capable [SnapshotPersistenceSink] distinguishing
      * QUEUED acceptance from durable PERSISTED completion or FAILED writes.
      */

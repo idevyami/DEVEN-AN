@@ -684,7 +684,7 @@ class ArtemisAgentEngine(
             projectId = projectIdProvider(),
             correlationId = currentSnap.sessionId.takeIf { it.isNotBlank() }
         )
-        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
+        UnifiedAgentRuntime.flushSnapshot()
         if (promotedSkill != null) {
             onStatusBanner(
                 if (isFa) "مأموریت آرتمیس به‌عنوان مهارت «${promotedSkill.titleFa}» ذخیره شد."
@@ -719,7 +719,7 @@ class ArtemisAgentEngine(
             projectId = projectIdProvider(),
             correlationId = snapSession.takeIf { it.isNotBlank() }
         )
-        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
+        UnifiedAgentRuntime.flushSnapshot()
         onStatusBanner(message)
     }
 
@@ -744,7 +744,7 @@ class ArtemisAgentEngine(
             projectId = projectIdProvider(),
             correlationId = snapSession.takeIf { it.isNotBlank() }
         )
-        DevenPersistenceManager.saveRuntimeSnapshotJson(UnifiedAgentRuntime.exportSnapshotJson())
+        UnifiedAgentRuntime.flushSnapshot()
         onStatusBanner(
             if (isFa) "اجرای ایجنت آرتمیس توسط کاربر متوقف شد." else "Artemis agent mission stopped by user."
         )

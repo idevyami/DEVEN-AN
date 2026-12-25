@@ -69,6 +69,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 data class UserAppPreferences(
@@ -151,8 +152,10 @@ object DevenPersistenceManager {
     private val runtimeSnapshotVersionCounter = AtomicLong(0L)
     private val lastCommittedRuntimeSnapshotVersion = AtomicLong(0L)
 
-    // Internal test seams (always null in production).
+    // Internal test seams (always null/false in production).
     internal var atomicReplaceOverride: ((tmp: File, target: File) -> Boolean)? = null
+    internal var forceAtomicMoveUnsupportedForTest: Boolean = false
+    internal var forceLegacyRenamePathForTest: Boolean = false
     internal var obsidianMetadataCommitOverride: ((Context, String) -> Boolean)? = null
     internal var runtimeSnapshotCommitOverride: ((Context, String, Long) -> Boolean)? = null
 
@@ -165,7 +168,7 @@ object DevenPersistenceManager {
     private const val KEY_WORKFLOW_GRAPH_JSON = "saved_workflow_graph_nodes_json"
     private const val KEY_OBSERVABILITY_AUDIT_JSON = "saved_observability_events_json"
     private const val KEY_SAVED_SYSTEM_EVENT_BUS_JSON = "saved_system_event_bus_json"
-    private const val KEY_SAVED_RUNTIME_SNAPSHOT_JSON = "saved_unified_runtime_snapshot_json"
+    internal const val KEY_SAVED_RUNTIME_SNAPSHOT_JSON = "saved_unified_runtime_snapshot_json"
     private const val KEY_SAVED_RUNTIME_SNAPSHOT_VERSION = "saved_unified_runtime_snapshot_version"
     private const val KEY_SAVED_PROJECTS_JSON = "saved_workspace_projects_json"
     private const val KEY_SAVED_MEMORIES_JSON = "saved_semantic_memories_json"
@@ -210,13 +213,17 @@ object DevenPersistenceManager {
     private data class PendingWrite(
         val generation: Long,
         val action: () -> Unit,
-        val onSuperseded: (() -> Unit)? = null
+        val onSuperseded: (() -> Unit)? = null,
+        val onFailed: ((Throwable) -> Unit)? = null,
+        val clearErrorOnSuccess: Boolean = true
     )
 
     private val queueLock = Any()
+    private val runtimeVersionLock = Any()
     private val pendingWriteJobs = ConcurrentHashMap<String, Job>()
     private val pendingWriteActions = ConcurrentHashMap<String, PendingWrite>()
     private val pendingWriteGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val lastWriteErrorByKey = ConcurrentHashMap<String, String>()
     private val writeLocks = ConcurrentHashMap<String, Any>()
 
     private fun lockFor(key: String): Any = writeLocks.computeIfAbsent(key) { Any() }
@@ -227,9 +234,15 @@ object DevenPersistenceManager {
 
     fun pendingWriteCount(): Int = pendingWriteActions.size
 
+    fun lastWriteErrorForKey(key: String): String? = lastWriteErrorByKey[key]
+
+    fun lastFailedWriteKeys(): Set<String> = lastWriteErrorByKey.keys.toSet()
+
     private fun enqueueDebouncedWrite(
         key: String,
         onSuperseded: (() -> Unit)? = null,
+        onFailed: ((Throwable) -> Unit)? = null,
+        clearErrorOnSuccess: Boolean = true,
         writeAction: () -> Unit
     ) {
         val gen: Long
@@ -241,7 +254,7 @@ object DevenPersistenceManager {
             supersededWrite = if (!asyncDebounceEnabled) {
                 pendingWriteActions.remove(key)
             } else {
-                pendingWriteActions.put(key, PendingWrite(gen, writeAction, onSuperseded))
+                pendingWriteActions.put(key, PendingWrite(gen, writeAction, onSuperseded, onFailed, clearErrorOnSuccess))
             }
         }
         previousJob?.cancel()
@@ -249,10 +262,15 @@ object DevenPersistenceManager {
         if (!asyncDebounceEnabled) {
             synchronized(lockFor(key)) {
                 if (generationFor(key).get() == gen) {
-                    runCatching { writeAction() }.onFailure { err ->
-                        Log.w(TAG, "Immediate persistence write failed for key=$key", err)
-                        onPersistenceError?.invoke(key)
-                    }
+                    runCatching { writeAction() }
+                        .onSuccess { if (clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                        .onFailure { err ->
+                            val msg = err.message ?: err.javaClass.simpleName
+                            lastWriteErrorByKey[key] = msg
+                            Log.w(TAG, "Immediate persistence write failed for key=$key", err)
+                            onPersistenceError?.invoke(key)
+                            onFailed?.invoke(err)
+                        }
                 }
             }
             return
@@ -270,10 +288,15 @@ object DevenPersistenceManager {
                         current
                     }
                 } ?: return@launch
-                runCatching { pending.action() }.onFailure { err ->
-                    Log.w(TAG, "Debounced persistence write failed for key=$key", err)
-                    onPersistenceError?.invoke(key)
-                }
+                runCatching { pending.action() }
+                    .onSuccess { if (pending.clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                    .onFailure { err ->
+                        val msg = err.message ?: err.javaClass.simpleName
+                        lastWriteErrorByKey[key] = msg
+                        Log.w(TAG, "Debounced persistence write failed for key=$key", err)
+                        onPersistenceError?.invoke(key)
+                        pending.onFailed?.invoke(err)
+                    }
             }
         }
         synchronized(queueLock) {
@@ -287,7 +310,8 @@ object DevenPersistenceManager {
 
     /**
      * Immediately drains and executes all coalesced debounced persistence writes.
-     * Call from Activity.onStop(), ViewModel.onCleared(), or unit tests.
+     * Note: draining executes queued actions synchronously; check [lastWriteErrorForKey] or
+     * per-write acknowledgement callbacks to confirm durable success rather than assuming it.
      */
     fun flushPendingWritesNow() {
         val keys = synchronized(queueLock) { pendingWriteActions.keys.toList() }
@@ -308,10 +332,15 @@ object DevenPersistenceManager {
                 current
             }
             if (pending != null) {
-                runCatching { pending.action() }.onFailure { err ->
-                    Log.w(TAG, "Flushed persistence write failed for key=$key", err)
-                    onPersistenceError?.invoke(key)
-                }
+                runCatching { pending.action() }
+                    .onSuccess { if (pending.clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                    .onFailure { err ->
+                        val msg = err.message ?: err.javaClass.simpleName
+                        lastWriteErrorByKey[key] = msg
+                        Log.w(TAG, "Flushed persistence write failed for key=$key", err)
+                        onPersistenceError?.invoke(key)
+                        pending.onFailed?.invoke(err)
+                    }
             }
         }
     }
@@ -383,9 +412,16 @@ object DevenPersistenceManager {
 
     /**
      * Writes [content] to [target] strictly inside [baseDir] using a unique same-directory
-     * temporary file, explicit fsync before replacement, and genuine atomic replacement
-     * ([StandardCopyOption.ATOMIC_MOVE] on API 26+, POSIX same-dir rename on API 24–25).
-     * Never falls back to destructive direct overwrite of [target].
+     * temporary file, explicit `fd.sync()`, and no destructive overwrite fallback.
+     *
+     * Platform semantics:
+     * - API 26+: uses `Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)`; fails truthfully on
+     *   [AtomicMoveNotSupportedException] rather than falling back to a non-atomic overwrite.
+     * - API 24–25: uses same-directory `File.renameTo(target)`. On Android/Linux filesystems this
+     *   invokes POSIX `rename(2)`, though Java's contract does not guarantee atomicity across all
+     *   filesystems; if it returns `false`, this method throws and preserves any existing [target].
+     * - TOCTOU note: re-validates destination before replacement, but standard Android Java/NIO
+     *   APIs cannot bind an `openat(..., O_NOFOLLOW)` directory descriptor without JNI.
      */
     internal fun writeTextAtomically(baseDir: File, target: File, content: String) {
         validateDestinationWithinDir(baseDir, target)
@@ -405,8 +441,11 @@ object DevenPersistenceManager {
                 if (!override(tmp, target)) {
                     throw IllegalStateException("Atomic replacement failed for ${target.name}")
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            } else if (!forceLegacyRenamePathForTest && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
+                    if (forceAtomicMoveUnsupportedForTest) {
+                        throw AtomicMoveNotSupportedException(tmp.path, target.path, "Simulated unsupported atomic move")
+                    }
                     Files.move(
                         tmp.toPath(),
                         target.toPath(),
@@ -1733,27 +1772,68 @@ object DevenPersistenceManager {
     }
 
     /**
+     * Coherent monotonic snapshot version allocator shared across legacy and acknowledged APIs.
+     * Always allocates strictly above in-memory counters, last durably committed version,
+     * persisted SharedPreferences version, and UnifiedAgentRuntime's current version counter.
+     */
+    private fun allocateNextRuntimeSnapshotVersion(ctx: Context): Long = synchronized(runtimeVersionLock) {
+        val persisted = runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
+        }.getOrDefault(0L)
+        val floor = maxOf(
+            runtimeSnapshotVersionCounter.get(),
+            lastCommittedRuntimeSnapshotVersion.get(),
+            persisted,
+            com.example.core.UnifiedAgentRuntime.currentSnapshotVersion()
+        )
+        val next = floor + 1L
+        runtimeSnapshotVersionCounter.set(next)
+        next
+    }
+
+    /**
      * Persists a runtime snapshot asynchronously on [persistenceScope] using a real durable
-     * SharedPreferences `commit()` check and monotonic version guard so older writes can never
-     * overwrite newer persisted state. Invokes [onComplete] with `true` ONLY after durable commit.
+     * SharedPreferences `commit()` check and strict monotonic version guard (`<= persistedVersion`
+     * rejected so neither stale nor duplicate versions can overwrite committed state).
+     * Guarantees [onComplete] is invoked **exactly once** across success, failure, thrown errors,
+     * and supersession.
      */
     fun saveRuntimeSnapshotJsonWithAck(
         rawJson: String,
         version: Long,
         onComplete: (succeeded: Boolean, errorMessage: String?) -> Unit
     ) {
+        val callbackDelivered = AtomicBoolean(false)
+        fun completeOnce(succeeded: Boolean, errorMessage: String?) {
+            if (callbackDelivered.compareAndSet(false, true)) {
+                onComplete(succeeded, errorMessage)
+            }
+        }
         val ctx = appContext()
         if (ctx == null) {
+            lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = "Application context unavailable"
             onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
-            onComplete(false, "Application context unavailable")
+            completeOnce(false, "Application context unavailable")
             return
         }
-        val effectiveVersion = if (version > 0L) version else runtimeSnapshotVersionCounter.incrementAndGet()
+        val effectiveVersion = if (version > 0L) {
+            synchronized(runtimeVersionLock) {
+                runtimeSnapshotVersionCounter.updateAndGet { prev -> maxOf(prev, version) }
+                version
+            }
+        } else {
+            allocateNextRuntimeSnapshotVersion(ctx)
+        }
         enqueueDebouncedWrite(
             key = KEY_SAVED_RUNTIME_SNAPSHOT_JSON,
             onSuperseded = {
-                onComplete(false, "Superseded by newer runtime snapshot version")
-            }
+                completeOnce(false, "Superseded by newer runtime snapshot version")
+            },
+            onFailed = { err ->
+                completeOnce(false, err.message ?: err.javaClass.simpleName)
+            },
+            clearErrorOnSuccess = false
         ) {
             val committed = runCatching {
                 val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1761,8 +1841,9 @@ object DevenPersistenceManager {
                     lastCommittedRuntimeSnapshotVersion.get(),
                     sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
                 )
-                if (effectiveVersion < persistedVersion) {
-                    return@runCatching false to "Rejected stale runtime snapshot version $effectiveVersion < $persistedVersion"
+                if (effectiveVersion <= persistedVersion) {
+                    val kind = if (effectiveVersion == persistedVersion) "duplicate" else "stale"
+                    return@runCatching false to "Rejected $kind runtime snapshot version $effectiveVersion <= $persistedVersion"
                 }
                 val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
                     ?: sp.edit()
@@ -1771,6 +1852,7 @@ object DevenPersistenceManager {
                         .commit()
                 if (ok) {
                     lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
+                    com.example.core.UnifiedAgentRuntime.bumpSnapshotVersionAtLeast(effectiveVersion)
                     true to null
                 } else {
                     false to "SharedPreferences commit returned false for runtime snapshot"
@@ -1780,17 +1862,35 @@ object DevenPersistenceManager {
                 false to (err.message ?: err.javaClass.simpleName)
             }
             if (committed.first) {
-                onComplete(true, null)
+                lastWriteErrorByKey.remove(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+                completeOnce(true, null)
             } else {
+                val errMsg = committed.second ?: "Runtime snapshot commit failed"
+                lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = errMsg
                 onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
-                onComplete(false, committed.second)
+                completeOnce(false, errMsg)
             }
         }
     }
 
+    /**
+     * Backward-compatible fire-and-forget snapshot save routed through the unified monotonic
+     * version allocator and acknowledged commit pipeline; failures are logged and surfaced via
+     * [onPersistenceError] / [lastWriteErrorForKey].
+     */
     fun saveRuntimeSnapshotJson(rawJson: String) {
-        val nextVer = runtimeSnapshotVersionCounter.incrementAndGet()
-        saveRuntimeSnapshotJsonWithAck(rawJson, nextVer) { _, _ -> }
+        val ctx = appContext()
+        if (ctx == null) {
+            lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = "Application context unavailable"
+            onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+            return
+        }
+        val nextVer = allocateNextRuntimeSnapshotVersion(ctx)
+        saveRuntimeSnapshotJsonWithAck(rawJson, nextVer) { ok, err ->
+            if (!ok) {
+                Log.w(TAG, "Legacy saveRuntimeSnapshotJson did not persist version=$nextVer: $err")
+            }
+        }
     }
 
     fun loadRuntimeSnapshotVersion(): Long {
@@ -1816,6 +1916,8 @@ object DevenPersistenceManager {
 
     internal fun resetWave47TestState() {
         atomicReplaceOverride = null
+        forceAtomicMoveUnsupportedForTest = false
+        forceLegacyRenamePathForTest = false
         obsidianMetadataCommitOverride = null
         runtimeSnapshotCommitOverride = null
         lastFailedObsidianVaultNotes = null
@@ -1826,6 +1928,7 @@ object DevenPersistenceManager {
         notebookLmGeneration.set(0L)
         runtimeSnapshotVersionCounter.set(0L)
         lastCommittedRuntimeSnapshotVersion.set(0L)
+        lastWriteErrorByKey.clear()
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
     }
