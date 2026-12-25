@@ -297,5 +297,6 @@ object SharedToolRegistry {
     fun clearForTest() {
         _tools.value = emptyMap()
         executors.clear()
+        userInitiatedToolTokens.clear()
     }
 }

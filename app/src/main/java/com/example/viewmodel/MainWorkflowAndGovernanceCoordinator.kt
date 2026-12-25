@@ -177,7 +177,13 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 val snap = _uiState.value
                 val activeProj = snap.projects.firstOrNull { it.id == snap.activeProjectId }
                     ?: snap.projects.firstOrNull()
-                    ?: return@launch
+                    ?: run {
+                        val missingMsg = if (snap.isPersian) "پروژه فعالی برای اجرای گردش‌کار یافت نشد." else "No active project available for workflow execution."
+                        vm.livePipelineCoordinator.setWorkflowLiveError(missingMsg)
+                        _uiState.update { it.copy(isNodeGraphRunning = false, lastStatusBanner = missingMsg) }
+                        UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, workflowProjectId, AgentLifecycleState.FAILED, missingMsg, missingMsg)
+                        return@launch
+                    }
                 val scopedMemories = ProjectContextEngine.buildSnapshot(snap, projectId = activeProj.id)?.relatedMemories
                     ?: emptyList()
                 val nowStr = vm.timeFormat.format(Date())
@@ -307,16 +313,31 @@ internal class MainWorkflowAndGovernanceCoordinator(
                         }
                     }
                     WorkflowNodeCategory.OBSIDIAN_NOTEBOOKLM_PERSIST -> {
-                        val writtenNotes = DevenPersistenceManager.writeObsidianVaultFiles(snap.obsidianNotes)
-                        val writtenBundles = DevenPersistenceManager.writeNotebookLmBundleFiles(snap.notebookBundles)
-                        DevenPersistenceManager.recordHybridTierSync(writtenNotes + writtenBundles + snap.memories.size)
-                        Result.success(
-                            Triple(
-                                "[$nowStr] $writtenNotes یادداشت `.md` در خزانه Obsidian و $writtenBundles بسته مرجع NotebookLM روی حافظه دستگاه ذخیره شدند.",
-                                "[$nowStr] Persisted $writtenNotes Obsidian `.md` notes and $writtenBundles NotebookLM bundles to device storage.",
-                                "Persisted $writtenNotes notes and $writtenBundles bundles."
-                            )
-                        )
+                        val notesRes = DevenPersistenceManager.writeObsidianVaultFilesDetailed(snap.obsidianNotes)
+                        val bundlesRes = DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(snap.notebookBundles)
+                        val vaultStatus = notesRes.status.name
+                        val bundleStatus = bundlesRes.status.name
+                        if (notesRes.status == com.example.data.PersistenceWriteStatus.FAILED ||
+                            bundlesRes.status == com.example.data.PersistenceWriteStatus.FAILED
+                        ) {
+                            val errDetail = listOfNotNull(notesRes.errorMessage, bundlesRes.errorMessage)
+                                .joinToString(" | ").ifBlank { "Disk write failed" }
+                            Result.failure(IllegalStateException("Persistence failed (vault=$vaultStatus, bundles=$bundleStatus): $errDetail"))
+                        } else {
+                            val confirmedWrites = notesRes.succeededCount + bundlesRes.succeededCount
+                            DevenPersistenceManager.recordHybridTierSync(confirmedWrites + snap.memories.size)
+                            val faMsg = if (notesRes.status == com.example.data.PersistenceWriteStatus.QUEUED) {
+                                "[$nowStr] همگام‌سازی ${notesRes.requestedCount} یادداشت در صف نوشتن دیسک قرار گرفت ($vaultStatus) و ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} بسته NotebookLM نوشته شد ($bundleStatus)."
+                            } else {
+                                "[$nowStr] ${notesRes.succeededCount}/${notesRes.requestedCount} یادداشت Obsidian ($vaultStatus) و ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} بسته NotebookLM ($bundleStatus) روی حافظه دستگاه ذخیره شدند."
+                            }
+                            val enMsg = if (notesRes.status == com.example.data.PersistenceWriteStatus.QUEUED) {
+                                "[$nowStr] Queued ${notesRes.requestedCount} Obsidian notes for disk write ($vaultStatus); wrote ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} NotebookLM bundles ($bundleStatus)."
+                            } else {
+                                "[$nowStr] Persisted ${notesRes.succeededCount}/${notesRes.requestedCount} Obsidian notes ($vaultStatus) and ${bundlesRes.succeededCount}/${bundlesRes.requestedCount} NotebookLM bundles ($bundleStatus)."
+                            }
+                            Result.success(Triple(faMsg, enMsg, "vault=$vaultStatus(${notesRes.succeededCount}/${notesRes.requestedCount}), bundles=$bundleStatus(${bundlesRes.succeededCount}/${bundlesRes.requestedCount})"))
+                        }
                     }
                 }
 
@@ -429,6 +450,11 @@ internal class MainWorkflowAndGovernanceCoordinator(
                 _uiState.update { it.copy(isNodeGraphRunning = false) }
                 UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, workflowProjectId, AgentLifecycleState.STOPPED, "اجرای گراف گردش‌کار لغو شد.", "Workflow DAG execution cancelled.")
                 throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unexpected workflow execution failure."
+                vm.livePipelineCoordinator.setWorkflowLiveError(errMsg)
+                _uiState.update { it.copy(isNodeGraphRunning = false, lastStatusBanner = errMsg) }
+                UnifiedAgentRuntime.completeAsyncTask("workflow", corrId, activeWorkflowTaskId, workflowProjectId, AgentLifecycleState.FAILED, errMsg, errMsg)
             }
         }
     }

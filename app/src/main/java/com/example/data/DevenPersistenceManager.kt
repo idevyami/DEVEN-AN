@@ -78,6 +78,25 @@ data class UserAppPreferences(
     val accessibilityDisclosureAccepted: Boolean = false
 )
 
+enum class PersistenceWriteStatus {
+    QUEUED,
+    COMPLETED,
+    PARTIAL,
+    FAILED
+}
+
+data class PersistenceWriteResult(
+    val status: PersistenceWriteStatus,
+    val requestedCount: Int,
+    val succeededCount: Int,
+    val failedCount: Int,
+    val failedItems: List<String> = emptyList(),
+    val errorMessage: String? = null
+) {
+    val isFullySucceeded: Boolean
+        get() = status == PersistenceWriteStatus.COMPLETED && failedCount == 0
+}
+
 /**
  * Modular persistence facade for DEVEN Command OS.
  * Owns SharedPreferences & local vault file I/O while delegating JSON codecs to
@@ -90,7 +109,20 @@ object DevenPersistenceManager {
     @Volatile
     var onPersistenceError: ((String) -> Unit)? = null
 
-    private const val PREFS_NAME = "deven_hybrid_vault_prefs"
+    @Volatile
+    var lastObsidianVaultWriteResult: PersistenceWriteResult? = null
+        private set
+
+    @Volatile
+    var lastNotebookLmWriteResult: PersistenceWriteResult? = null
+        private set
+
+    @Volatile
+    private var lastFailedObsidianVaultNotes: List<ObsidianVaultNote>? = null
+
+    internal const val PREFS_NAME = "deven_hybrid_vault_prefs"
+    internal const val PREFS_APP_SETTINGS = "deven_app_preferences"
+    private const val KEY_PREFS_MIGRATED_V1 = "pref_app_settings_migrated_v1"
     private const val KEY_SYNC_COUNT = "sync_count"
     private const val KEY_LAST_SYNC_TIME = "last_sync_time"
     private const val KEY_CUSTOM_NOTES_JSON = "custom_obsidian_notes_json"
@@ -265,40 +297,95 @@ object DevenPersistenceManager {
         return "$base.md"
     }
 
+    private fun writeTextAtomically(target: File, content: String) {
+        val parent = target.parentFile ?: throw IllegalStateException("Missing parent directory for ${target.name}")
+        if (target.isDirectory) {
+            throw IllegalStateException("Target path is a directory: ${target.name}")
+        }
+        val tmp = File(parent, "${target.name}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                if (target.isDirectory) {
+                    throw IllegalStateException("Target path is a directory: ${target.name}")
+                }
+                target.writeText(content)
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete()
+            }
+        }
+    }
+
     /**
-     * Writes Vault markdown notes to [vaultDir] with per-file error isolation and removes
+     * Writes Vault markdown notes to [vaultDir] atomically with per-file error isolation and removes
      * orphaned `.md` files strictly inside [vaultDir] that are no longer present in [notes].
-     * Returns the number of files written successfully.
+     * Returns detailed [PersistenceWriteResult] distinguishing COMPLETED, PARTIAL, and FAILED.
      */
-    internal fun syncObsidianVaultMarkdownFiles(
+    internal fun syncObsidianVaultMarkdownFilesDetailed(
         vaultDir: File,
         notes: List<ObsidianVaultNote>
-    ): Int {
+    ): PersistenceWriteResult {
         val dirReady = runCatching {
             if (!vaultDir.exists()) vaultDir.mkdirs()
             vaultDir.isDirectory
-        }.getOrDefault(false)
-        if (!dirReady) return 0
+        }.getOrElse { err ->
+            Log.w(TAG, "Failed to prepare obsidian vault directory: ${vaultDir.absolutePath}", err)
+            false
+        }
+        if (!dirReady) {
+            return PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = notes.size,
+                succeededCount = 0,
+                failedCount = notes.size,
+                failedItems = notes.map { it.id },
+                errorMessage = "Vault directory unavailable: ${vaultDir.name}"
+            )
+        }
 
-        val canonicalDir = runCatching { vaultDir.canonicalPath }.getOrNull() ?: return 0
+        val canonicalDir = runCatching { vaultDir.canonicalPath }.getOrElse { err ->
+            Log.w(TAG, "Failed to resolve canonical path for vault directory", err)
+            return PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = notes.size,
+                succeededCount = 0,
+                failedCount = notes.size,
+                failedItems = notes.map { it.id },
+                errorMessage = "Failed to resolve vault directory path"
+            )
+        }
         val expectedFileNames = LinkedHashSet<String>()
         var writtenCount = 0
+        val failedItems = mutableListOf<String>()
+        var firstError: String? = null
 
         notes.forEachIndexed { index, note ->
             val safeFileName = buildSafeVaultFileName(note, index)
             expectedFileNames.add(safeFileName)
-            val wrote = runCatching {
+            val result = runCatching {
                 val file = File(vaultDir, safeFileName)
-                if (file.parentFile?.canonicalPath != canonicalDir) return@runCatching false
+                if (file.parentFile?.canonicalPath != canonicalDir) {
+                    throw SecurityException("Rejected out-of-vault path: $safeFileName")
+                }
                 val fullContent = buildString {
                     appendLine(note.yamlFrontmatter.trim())
                     appendLine()
                     appendLine(note.markdownBody.trim())
                 }
-                file.writeText(fullContent)
-                true
-            }.getOrDefault(false)
-            if (wrote) writtenCount++
+                writeTextAtomically(file, fullContent)
+            }
+            if (result.isSuccess) {
+                writtenCount++
+            } else {
+                val err = result.exceptionOrNull()
+                Log.w(TAG, "Failed to write obsidian note id=${note.id} file=$safeFileName", err)
+                failedItems.add(note.id)
+                if (firstError == null) {
+                    firstError = err?.message ?: "Write failed for $safeFileName"
+                }
+            }
         }
 
         // Clean up orphaned .md files strictly inside obsidian_vault/
@@ -309,26 +396,127 @@ object DevenPersistenceManager {
                     child.parentFile?.canonicalPath == canonicalDir &&
                     !expectedFileNames.contains(child.name)
                 ) {
-                    child.delete()
+                    if (!child.delete()) {
+                        Log.w(TAG, "Failed to delete orphaned obsidian markdown file: ${child.name}")
+                    }
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to prune orphaned obsidian vault files", err)
         }
-        return writtenCount
+
+        val status = when {
+            notes.isEmpty() -> PersistenceWriteStatus.COMPLETED
+            failedItems.isEmpty() -> PersistenceWriteStatus.COMPLETED
+            writtenCount > 0 -> PersistenceWriteStatus.PARTIAL
+            else -> PersistenceWriteStatus.FAILED
+        }
+        return PersistenceWriteResult(
+            status = status,
+            requestedCount = notes.size,
+            succeededCount = writtenCount,
+            failedCount = failedItems.size,
+            failedItems = failedItems,
+            errorMessage = firstError
+        )
     }
 
-    fun writeObsidianVaultFiles(notes: List<ObsidianVaultNote>): Int {
-        val ctx = appContext() ?: return notes.size
-        val snapshot = notes.toList()
-        enqueueDebouncedWrite(KEY_CUSTOM_NOTES_JSON) {
-            val vaultDir = File(ctx.filesDir, "obsidian_vault")
-            syncObsidianVaultMarkdownFiles(vaultDir, snapshot)
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    /**
+     * Backward-compatible wrapper returning actual count of `.md` files written successfully.
+     */
+    internal fun syncObsidianVaultMarkdownFiles(
+        vaultDir: File,
+        notes: List<ObsidianVaultNote>
+    ): Int = syncObsidianVaultMarkdownFilesDetailed(vaultDir, notes).succeededCount
+
+    private fun performObsidianVaultWriteNow(
+        ctx: Context,
+        snapshot: List<ObsidianVaultNote>
+    ): PersistenceWriteResult {
+        val vaultDir = File(ctx.filesDir, "obsidian_vault")
+        val fileResult = syncObsidianVaultMarkdownFilesDetailed(vaultDir, snapshot)
+        val prefsResult = runCatching {
+            val committed = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_CUSTOM_NOTES_JSON, DevenJsonSerializationCodec.obsidianNotesToJsonArray(snapshot).toString())
-                .apply()
+                .commit()
+            if (!committed) {
+                throw IllegalStateException("SharedPreferences commit returned false for obsidian notes")
+            }
         }
-        return snapshot.size
+        val finalResult = if (prefsResult.isFailure) {
+            val err = prefsResult.exceptionOrNull()
+            Log.w(TAG, "Failed to persist obsidian notes metadata to SharedPreferences", err)
+            val status = if (fileResult.succeededCount > 0) PersistenceWriteStatus.PARTIAL else PersistenceWriteStatus.FAILED
+            fileResult.copy(
+                status = status,
+                errorMessage = fileResult.errorMessage ?: err?.message ?: "Metadata write failed"
+            )
+        } else {
+            fileResult
+        }
+        lastObsidianVaultWriteResult = finalResult
+        if (!finalResult.isFullySucceeded) {
+            lastFailedObsidianVaultNotes = snapshot
+            onPersistenceError?.invoke("obsidian_vault_write")
+        } else {
+            lastFailedObsidianVaultNotes = null
+        }
+        return finalResult
     }
+
+    fun writeObsidianVaultFilesDetailed(notes: List<ObsidianVaultNote>): PersistenceWriteResult {
+        val ctx = appContext() ?: return PersistenceWriteResult(
+            status = PersistenceWriteStatus.FAILED,
+            requestedCount = notes.size,
+            succeededCount = 0,
+            failedCount = notes.size,
+            failedItems = notes.map { it.id },
+            errorMessage = "Application context unavailable"
+        ).also {
+            lastObsidianVaultWriteResult = it
+            onPersistenceError?.invoke("obsidian_vault_write")
+        }
+        val snapshot = notes.toList()
+        if (!asyncDebounceEnabled) {
+            val previousJob: Job?
+            synchronized(queueLock) {
+                generationFor(KEY_CUSTOM_NOTES_JSON).incrementAndGet()
+                previousJob = pendingWriteJobs.remove(KEY_CUSTOM_NOTES_JSON)
+                pendingWriteActions.remove(KEY_CUSTOM_NOTES_JSON)
+            }
+            previousJob?.cancel()
+            return synchronized(lockFor(KEY_CUSTOM_NOTES_JSON)) {
+                performObsidianVaultWriteNow(ctx, snapshot)
+            }
+        }
+        enqueueDebouncedWrite(KEY_CUSTOM_NOTES_JSON) {
+            performObsidianVaultWriteNow(ctx, snapshot)
+        }
+        return PersistenceWriteResult(
+            status = PersistenceWriteStatus.QUEUED,
+            requestedCount = snapshot.size,
+            succeededCount = 0,
+            failedCount = 0
+        ).also {
+            lastObsidianVaultWriteResult = it
+        }
+    }
+
+    fun retryLastFailedVaultWrite(): PersistenceWriteResult? {
+        val ctx = appContext() ?: return null
+        val pending = lastFailedObsidianVaultNotes ?: return null
+        return synchronized(lockFor(KEY_CUSTOM_NOTES_JSON)) {
+            performObsidianVaultWriteNow(ctx, pending)
+        }
+    }
+
+    /**
+     * Truthfully returns the count of vault files confirmed written to disk.
+     * Returns 0 when write is only [PersistenceWriteStatus.QUEUED] asynchronously or fails.
+     */
+    fun writeObsidianVaultFiles(notes: List<ObsidianVaultNote>): Int =
+        writeObsidianVaultFilesDetailed(notes).succeededCount
 
     fun loadSavedObsidianNotes(defaults: List<ObsidianVaultNote>): List<ObsidianVaultNote> {
         flushPendingWriteForKey(KEY_CUSTOM_NOTES_JSON)
@@ -347,29 +535,113 @@ object DevenPersistenceManager {
         }
     }
 
-    fun writeNotebookLmBundleFiles(bundles: List<NotebookLmSourceBundle>): Int {
-        val ctx = appContext() ?: return bundles.size
-        val snapshot = bundles.toList()
-        return try {
-            val bundleDir = File(ctx.filesDir, "notebooklm_bundles")
+    internal fun writeNotebookLmBundleFilesToDir(
+        bundleDir: File,
+        bundles: List<NotebookLmSourceBundle>
+    ): PersistenceWriteResult {
+        val dirReady = runCatching {
             if (!bundleDir.exists()) bundleDir.mkdirs()
-            val canonicalDir = bundleDir.canonicalPath
-            snapshot.forEachIndexed { idx, bundle ->
-                runCatching {
-                    val safeId = bundle.id.replace(SAFE_ASCII_ID_REGEX, "_").take(48).ifBlank { "bundle_$idx" }
-                    val target = File(bundleDir, "${safeId}_source_pack.md")
-                    if (target.parentFile?.canonicalPath == canonicalDir) {
-                        target.writeText(bundle.compiledDocument)
-                    }
+            bundleDir.isDirectory
+        }.getOrElse { err ->
+            Log.w(TAG, "Failed to prepare NotebookLM bundle directory: ${bundleDir.absolutePath}", err)
+            false
+        }
+        if (!dirReady) {
+            return PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = bundles.size,
+                succeededCount = 0,
+                failedCount = bundles.size,
+                failedItems = bundles.map { it.id },
+                errorMessage = "NotebookLM bundle directory unavailable: ${bundleDir.name}"
+            )
+        }
+        val canonicalDir = runCatching { bundleDir.canonicalPath }.getOrElse { err ->
+            Log.w(TAG, "Failed to resolve canonical path for NotebookLM bundle directory", err)
+            return PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = bundles.size,
+                succeededCount = 0,
+                failedCount = bundles.size,
+                failedItems = bundles.map { it.id },
+                errorMessage = "Failed to resolve NotebookLM bundle directory path"
+            )
+        }
+        var succeededCount = 0
+        val failedItems = mutableListOf<String>()
+        var firstError: String? = null
+        bundles.forEachIndexed { idx, bundle ->
+            val safeId = bundle.id.replace(SAFE_ASCII_ID_REGEX, "_").take(48).ifBlank { "bundle_$idx" }
+            val result = runCatching {
+                val target = File(bundleDir, "${safeId}_source_pack.md")
+                if (target.parentFile?.canonicalPath != canonicalDir) {
+                    throw SecurityException("Rejected out-of-bundle path: ${target.name}")
+                }
+                writeTextAtomically(target, bundle.compiledDocument)
+            }
+            if (result.isSuccess) {
+                succeededCount++
+            } else {
+                val err = result.exceptionOrNull()
+                Log.w(TAG, "Failed to write NotebookLM bundle file id=${bundle.id}", err)
+                failedItems.add(bundle.id)
+                if (firstError == null) {
+                    firstError = err?.message ?: "Write failed for bundle ${bundle.id}"
                 }
             }
-            snapshot.size
-        } catch (e: Exception) {
-            Log.w("DevenPersistence", "Failed to write obsidian vault files", e)
-            onPersistenceError?.invoke("obsidian_vault_write")
-            snapshot.size
         }
+        val status = when {
+            bundles.isEmpty() -> PersistenceWriteStatus.COMPLETED
+            failedItems.isEmpty() -> PersistenceWriteStatus.COMPLETED
+            succeededCount > 0 -> PersistenceWriteStatus.PARTIAL
+            else -> PersistenceWriteStatus.FAILED
+        }
+        return PersistenceWriteResult(
+            status = status,
+            requestedCount = bundles.size,
+            succeededCount = succeededCount,
+            failedCount = failedItems.size,
+            failedItems = failedItems,
+            errorMessage = firstError
+        )
     }
+
+    fun writeNotebookLmBundleFilesDetailed(bundles: List<NotebookLmSourceBundle>): PersistenceWriteResult {
+        val ctx = appContext() ?: return PersistenceWriteResult(
+            status = PersistenceWriteStatus.FAILED,
+            requestedCount = bundles.size,
+            succeededCount = 0,
+            failedCount = bundles.size,
+            failedItems = bundles.map { it.id },
+            errorMessage = "Application context unavailable"
+        ).also {
+            lastNotebookLmWriteResult = it
+            onPersistenceError?.invoke("notebooklm_bundle_write")
+        }
+        val snapshot = bundles.toList()
+        val result = try {
+            val bundleDir = File(ctx.filesDir, "notebooklm_bundles")
+            writeNotebookLmBundleFilesToDir(bundleDir, snapshot)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write NotebookLM bundle files", e)
+            PersistenceWriteResult(
+                status = PersistenceWriteStatus.FAILED,
+                requestedCount = snapshot.size,
+                succeededCount = 0,
+                failedCount = snapshot.size,
+                failedItems = snapshot.map { it.id },
+                errorMessage = e.message ?: "NotebookLM bundle write failed"
+            )
+        }
+        lastNotebookLmWriteResult = result
+        if (!result.isFullySucceeded) {
+            onPersistenceError?.invoke("notebooklm_bundle_write")
+        }
+        return result
+    }
+
+    fun writeNotebookLmBundleFiles(bundles: List<NotebookLmSourceBundle>): Int =
+        writeNotebookLmBundleFilesDetailed(bundles).succeededCount
 
     fun recordHybridTierSync(totalItems: Int): String {
         val nowStr = isoFormat.format(Date())
@@ -593,39 +865,95 @@ object DevenPersistenceManager {
         }.getOrDefault(defaults)
     }
 
+    /**
+     * One-time idempotent migration copying harmless UI preferences out of the private
+     * [PREFS_NAME] vault file into the backup-eligible [PREFS_APP_SETTINGS] file.
+     * Device-local keys (active project ID, accessibility disclosure consent, and all workspace data)
+     * remain strictly in [PREFS_NAME] which is excluded from cloud backup & device transfer.
+     */
+    internal fun migrateAppPreferencesIfNeeded(ctx: Context) {
+        val settingsSp = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+        if (settingsSp.getBoolean(KEY_PREFS_MIGRATED_V1, false)) return
+        val legacySp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = settingsSp.edit()
+        if (!settingsSp.contains(KEY_PREF_DARK_THEME) && legacySp.contains(KEY_PREF_DARK_THEME)) {
+            editor.putBoolean(KEY_PREF_DARK_THEME, legacySp.getBoolean(KEY_PREF_DARK_THEME, true))
+        }
+        if (!settingsSp.contains(KEY_PREF_PERSIAN) && legacySp.contains(KEY_PREF_PERSIAN)) {
+            editor.putBoolean(KEY_PREF_PERSIAN, legacySp.getBoolean(KEY_PREF_PERSIAN, true))
+        }
+        if (!settingsSp.contains(KEY_PREF_PRO_MODE) && legacySp.contains(KEY_PREF_PRO_MODE)) {
+            editor.putBoolean(KEY_PREF_PRO_MODE, legacySp.getBoolean(KEY_PREF_PRO_MODE, false))
+        }
+        if (!settingsSp.contains(KEY_PREF_COMMAND_ROUTE) && legacySp.contains(KEY_PREF_COMMAND_ROUTE)) {
+            editor.putString(KEY_PREF_COMMAND_ROUTE, legacySp.getString(KEY_PREF_COMMAND_ROUTE, "") ?: "")
+        }
+        if (!settingsSp.contains(KEY_PREF_ONBOARDING_DONE) && legacySp.contains(KEY_PREF_ONBOARDING_DONE)) {
+            editor.putBoolean(KEY_PREF_ONBOARDING_DONE, legacySp.getBoolean(KEY_PREF_ONBOARDING_DONE, false))
+        }
+        if (!settingsSp.contains(KEY_PREF_AI_STYLE) && legacySp.contains(KEY_PREF_AI_STYLE)) {
+            editor.putString(
+                KEY_PREF_AI_STYLE,
+                legacySp.getString(KEY_PREF_AI_STYLE, AiResponseStyle.BALANCED.name) ?: AiResponseStyle.BALANCED.name
+            )
+        }
+        if (!settingsSp.contains(KEY_PREF_DEV_DIAGNOSTICS) && legacySp.contains(KEY_PREF_DEV_DIAGNOSTICS)) {
+            editor.putBoolean(KEY_PREF_DEV_DIAGNOSTICS, legacySp.getBoolean(KEY_PREF_DEV_DIAGNOSTICS, false))
+        }
+        if (!settingsSp.contains(KEY_PREF_DISPLAY_DENSITY) && legacySp.contains(KEY_PREF_DISPLAY_DENSITY)) {
+            editor.putString(
+                KEY_PREF_DISPLAY_DENSITY,
+                legacySp.getString(KEY_PREF_DISPLAY_DENSITY, DisplayDensityMode.STANDARD.name)
+                    ?: DisplayDensityMode.STANDARD.name
+            )
+        }
+        editor.putBoolean(KEY_PREFS_MIGRATED_V1, true).apply()
+    }
+
     fun saveUserPreferences(prefs: UserAppPreferences) {
         val ctx = appContext() ?: return
         runCatching {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            migrateAppPreferencesIfNeeded(ctx)
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_PREF_DARK_THEME, prefs.isDarkTheme)
                 .putBoolean(KEY_PREF_PERSIAN, prefs.isPersian)
                 .putBoolean(KEY_PREF_PRO_MODE, prefs.isAdvancedProMode)
                 .putString(KEY_PREF_COMMAND_ROUTE, prefs.activeCommandRouteName)
-                .putString(KEY_PREF_ACTIVE_PROJECT, prefs.activeProjectId)
                 .putBoolean(KEY_PREF_ONBOARDING_DONE, prefs.hasCompletedOnboarding)
                 .putString(KEY_PREF_AI_STYLE, prefs.aiResponseStyleName)
                 .putBoolean(KEY_PREF_DEV_DIAGNOSTICS, prefs.isDeveloperDiagnosticsEnabled)
+                .putBoolean(KEY_PREFS_MIGRATED_V1, true)
+                .apply()
+            // Keep active project selection and accessibility disclosure consent device-local only.
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PREF_ACTIVE_PROJECT, prefs.activeProjectId)
                 .putBoolean(KEY_PREF_A11Y_DISCLOSURE, prefs.accessibilityDisclosureAccepted)
                 .apply()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to save user preferences", err)
+            onPersistenceError?.invoke("user_preferences_save")
         }
     }
 
     fun loadUserPreferences(): UserAppPreferences {
         val ctx = appContext() ?: return UserAppPreferences()
         return runCatching {
-            val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            migrateAppPreferencesIfNeeded(ctx)
+            val settingsSp = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+            val vaultSp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             UserAppPreferences(
-                isDarkTheme = sp.getBoolean(KEY_PREF_DARK_THEME, true),
-                isPersian = sp.getBoolean(KEY_PREF_PERSIAN, true),
-                isAdvancedProMode = sp.getBoolean(KEY_PREF_PRO_MODE, false),
-                activeCommandRouteName = sp.getString(KEY_PREF_COMMAND_ROUTE, "") ?: "",
-                activeProjectId = sp.getString(KEY_PREF_ACTIVE_PROJECT, "") ?: "",
-                hasCompletedOnboarding = sp.getBoolean(KEY_PREF_ONBOARDING_DONE, false),
-                aiResponseStyleName = sp.getString(KEY_PREF_AI_STYLE, AiResponseStyle.BALANCED.name)
+                isDarkTheme = settingsSp.getBoolean(KEY_PREF_DARK_THEME, true),
+                isPersian = settingsSp.getBoolean(KEY_PREF_PERSIAN, true),
+                isAdvancedProMode = settingsSp.getBoolean(KEY_PREF_PRO_MODE, false),
+                activeCommandRouteName = settingsSp.getString(KEY_PREF_COMMAND_ROUTE, "") ?: "",
+                activeProjectId = vaultSp.getString(KEY_PREF_ACTIVE_PROJECT, "") ?: "",
+                hasCompletedOnboarding = settingsSp.getBoolean(KEY_PREF_ONBOARDING_DONE, false),
+                aiResponseStyleName = settingsSp.getString(KEY_PREF_AI_STYLE, AiResponseStyle.BALANCED.name)
                     ?: AiResponseStyle.BALANCED.name,
-                isDeveloperDiagnosticsEnabled = sp.getBoolean(KEY_PREF_DEV_DIAGNOSTICS, false),
-                accessibilityDisclosureAccepted = sp.getBoolean(KEY_PREF_A11Y_DISCLOSURE, false)
+                isDeveloperDiagnosticsEnabled = settingsSp.getBoolean(KEY_PREF_DEV_DIAGNOSTICS, false),
+                accessibilityDisclosureAccepted = vaultSp.getBoolean(KEY_PREF_A11Y_DISCLOSURE, false)
             )
         }.getOrDefault(UserAppPreferences())
     }
@@ -832,9 +1160,11 @@ object DevenPersistenceManager {
     fun saveDisplayDensityMode(mode: DisplayDensityMode) {
         val ctx = appContext() ?: return
         enqueueDebouncedWrite(KEY_PREF_DISPLAY_DENSITY) {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            migrateAppPreferencesIfNeeded(ctx)
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_PREF_DISPLAY_DENSITY, mode.name)
+                .putBoolean(KEY_PREFS_MIGRATED_V1, true)
                 .apply()
         }
     }
@@ -842,7 +1172,8 @@ object DevenPersistenceManager {
     fun loadDisplayDensityMode(): DisplayDensityMode {
         flushPendingWriteForKey(KEY_PREF_DISPLAY_DENSITY)
         val ctx = appContext() ?: return DisplayDensityMode.STANDARD
-        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        migrateAppPreferencesIfNeeded(ctx)
+        val raw = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
             .getString(KEY_PREF_DISPLAY_DENSITY, DisplayDensityMode.STANDARD.name)
         return DisplayDensityMode.entries.firstOrNull { it.name == raw } ?: DisplayDensityMode.STANDARD
     }

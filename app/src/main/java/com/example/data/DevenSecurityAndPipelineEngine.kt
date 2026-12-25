@@ -635,9 +635,27 @@ object DevenSecurityAndPipelineEngine {
         detailsFa.add("✓ دیتابیس SQLite FTS4 (ستون itemKey) و حالت WAL بررسی و $indexedCount سند بازآرایی شد.")
         detailsEn.add("✓ Verified SQLite FTS4 (itemKey schema) & WAL mode ($indexedCount docs indexed).")
 
-        val writtenFiles = DevenPersistenceManager.writeObsidianVaultFiles(state.obsidianNotes)
-        detailsFa.add("✓ همگام‌سازی فایل‌های دیسک خزانه Obsidian بررسی شد ($writtenFiles فایل .md سالم).")
-        detailsEn.add("✓ Synchronized $writtenFiles Obsidian .md files on local storage.")
+        val vaultWrite = DevenPersistenceManager.writeObsidianVaultFilesDetailed(state.obsidianNotes)
+        when (vaultWrite.status) {
+            PersistenceWriteStatus.COMPLETED -> {
+                detailsFa.add("✓ همگام‌سازی فایل‌های دیسک خزانه Obsidian کامل شد (${vaultWrite.succeededCount}/${vaultWrite.requestedCount} فایل .md سالم).")
+                detailsEn.add("✓ Synchronized ${vaultWrite.succeededCount}/${vaultWrite.requestedCount} Obsidian .md files on local storage.")
+            }
+            PersistenceWriteStatus.QUEUED -> {
+                detailsFa.add("⏳ همگام‌سازی ${vaultWrite.requestedCount} یادداشت Obsidian در صف نوشتن غیرهمزمان قرار گرفت (هنوز تأیید دیسک نشده).")
+                detailsEn.add("⏳ Queued ${vaultWrite.requestedCount} Obsidian .md notes for async disk write (not yet confirmed on disk).")
+            }
+            PersistenceWriteStatus.PARTIAL -> {
+                issuesFound += vaultWrite.failedCount
+                detailsFa.add("⚠ همگام‌سازی ناقص خزانه Obsidian: ${vaultWrite.succeededCount} موفق، ${vaultWrite.failedCount} ناموفق.")
+                detailsEn.add("⚠ Partial Obsidian vault sync: ${vaultWrite.succeededCount} succeeded, ${vaultWrite.failedCount} failed.")
+            }
+            PersistenceWriteStatus.FAILED -> {
+                issuesFound += vaultWrite.failedCount.coerceAtLeast(1)
+                detailsFa.add("✗ همگام‌سازی خزانه Obsidian ناموفق بود: ${vaultWrite.errorMessage ?: "خطای دیسک"}.")
+                detailsEn.add("✗ Obsidian vault sync failed: ${vaultWrite.errorMessage ?: "disk error"}.")
+            }
+        }
 
         val healedNodes = state.executableWorkflowNodes.map { node ->
             val expr = node.conditionExpression.trim()

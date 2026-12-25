@@ -40,6 +40,22 @@ import org.json.JSONObject
  */
 internal object MainUnifiedRuntimeBinder {
 
+    internal val READ_ONLY_LOCAL_MCP_TOOLS = setOf(
+        "query_wikilink_graph",
+        "inspect_repo_tree",
+        "inspect_context"
+    )
+    internal val PROJECT_WRITE_LOCAL_MCP_TOOLS = setOf(
+        "upsert_obsidian_note",
+        "compile_source_bundle",
+        "generate_audio_overview_script"
+    )
+    internal val ALLOWED_LOCAL_MCP_EXECUTE_TOOLS = READ_ONLY_LOCAL_MCP_TOOLS + PROJECT_WRITE_LOCAL_MCP_TOOLS
+    internal val PRIVILEGED_OS_OR_EXTERNAL_MCP_TOOLS = setOf(
+        "dispatch_to_installed_ai_app",
+        "capture_semantic_ui_tree"
+    )
+
     @Volatile
     private var attachedAppContext: android.content.Context? = null
 
@@ -570,6 +586,23 @@ internal object MainUnifiedRuntimeBinder {
                     succeeded = false,
                     availability = ToolAvailabilityStatus.UNAVAILABLE,
                     errorMessage = "No toolName provided for local.mcp_execute."
+                )
+            }
+            if (toolName in PRIVILEGED_OS_OR_EXTERNAL_MCP_TOOLS) {
+                return@registerTool SharedToolInvocationResult(
+                    toolId = req.toolId,
+                    succeeded = false,
+                    blockedForApproval = true,
+                    availability = ToolAvailabilityStatus.UNAVAILABLE,
+                    errorMessage = "Blocked: '$toolName' accesses OS or external-app state and cannot bypass approval under PROJECT_WRITE. Use approval-gated 'mcp.remote_call' or 'artemis.os_action'."
+                )
+            }
+            if (toolName !in ALLOWED_LOCAL_MCP_EXECUTE_TOOLS) {
+                return@registerTool SharedToolInvocationResult(
+                    toolId = req.toolId,
+                    succeeded = false,
+                    availability = ToolAvailabilityStatus.UNAVAILABLE,
+                    errorMessage = "UNSUPPORTED_LOCAL_TOOL: '$toolName' is not allowlisted for local.mcp_execute (fail-closed)."
                 )
             }
             val (latMs, rpcJson) = DevenPersistenceManager.executeRealMcpToolRpc(

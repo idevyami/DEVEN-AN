@@ -214,12 +214,14 @@ class DevenWave32DeclutterR8AndUiTests {
     @Test
     fun backupRulesR8ConfigAndCoordinatorSplitsAreInPlace() {
         val backupRules = File("src/main/res/xml/backup_rules.xml").readText()
-        assertTrue(backupRules.contains("""<include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />"""))
+        assertTrue(backupRules.contains("""<include domain="sharedpref" path="deven_app_preferences.xml" />"""))
+        assertFalse(backupRules.contains("""<include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />"""))
         assertFalse(backupRules.contains("""path=".""""))
         assertFalse(backupRules.contains("<exclude"))
 
         val extractionRules = File("src/main/res/xml/data_extraction_rules.xml").readText()
-        assertTrue(extractionRules.contains("""<include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />"""))
+        assertTrue(extractionRules.contains("""<include domain="sharedpref" path="deven_app_preferences.xml" />"""))
+        assertFalse(extractionRules.contains("""<include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />"""))
         assertFalse(extractionRules.contains("""path=".""""))
         assertFalse(extractionRules.contains("<exclude"))
 

@@ -363,6 +363,20 @@ internal class MainCouncilAndVaultCoordinator(
                     summaryEn = "Council deliberation cancelled."
                 )
                 throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: if (isFa) "خطای غیرمنتظره در هم‌اندیشی شورا رخ داد." else "Unexpected error during council deliberation."
+                vm.livePipelineCoordinator.setCouncilAiError(errMsg)
+                _uiState.update { it.copy(isCouncilRunning = false, lastStatusBanner = errMsg) }
+                UnifiedAgentRuntime.completeAsyncTask(
+                    agentId = "council",
+                    correlationId = correlationId,
+                    taskId = taskId,
+                    projectId = activeProjId,
+                    terminalState = AgentLifecycleState.FAILED,
+                    summaryFa = errMsg,
+                    summaryEn = errMsg
+                )
             }
         }
     }

@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <!-- Strict allowlist: only non-sensitive workspace preferences are backed up or transferred.
-         deven_teach_mode_registry.xml, com.google.firebase.appcheck, com.google.firebase.auth,
-         and all other sharedprefs/files/databases are excluded by default. -->
+    <!-- Strict allowlist: only non-sensitive UI preferences are backed up or transferred.
+         deven_hybrid_vault_prefs.xml (projects, notes, memories, threads, runtime snapshot,
+         grants, audit logs, and device-local consent flags), deven_teach_mode_registry*.xml,
+         deven_nightly_work_prefs.xml, deven_skill_daily_digest_prefs.xml, deven_widget_state.xml,
+         Firebase prefs, files, and databases are excluded by default. -->
     <cloud-backup>
-        <include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />
+        <include domain="sharedpref" path="deven_app_preferences.xml" />
     </cloud-backup>
     <device-transfer>
-        <include domain="sharedpref" path="deven_hybrid_vault_prefs.xml" />
+        <include domain="sharedpref" path="deven_app_preferences.xml" />
     </device-transfer>
 </data-extraction-rules>

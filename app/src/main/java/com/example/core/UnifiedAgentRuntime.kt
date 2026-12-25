@@ -1,5 +1,6 @@
 package com.example.core
 
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,8 +12,10 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class AgentCapability(val badge: String) {
     OS_CONTROL("OS_CONTROL"),
@@ -194,48 +197,133 @@ object UnifiedAgentRuntime {
     private val activeTasks = ConcurrentHashMap<String, AgentTaskRecord>()
     private val userInitiatedTaskTokens = ConcurrentHashMap.newKeySet<String>()
 
+    private const val MAX_SNAPSHOT_RETRIES = 3
+    private val SNAPSHOT_RETRY_BACKOFF_MS = longArrayOf(250L, 1000L, 4000L)
+
     @Volatile
     private var snapshotSink: ((String) -> Unit)? = null
 
     @Volatile
     private var snapshotDebounceMs: Long = 250L
 
+    @Volatile
+    var snapshotRetryBackoffOverrideMs: Long? = null
+
+    @Volatile
+    var lastSnapshotError: String? = null
+        private set
+
+    @Volatile
+    private var snapshotRetryAttempt: Int = 0
+
+    @Volatile
+    private var lastPersistedVersion: Long = 0L
+
+    private val snapshotVersion = AtomicLong(0L)
     private val snapshotScheduled = AtomicBoolean(false)
     private val snapshotDirty = AtomicBoolean(false)
+    private val snapshotWriteLock = Any()
+    private var scheduledPersistFuture: ScheduledFuture<*>? = null
     private val persistExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "DevenRuntimePersist").apply { isDaemon = true }
     }
+
+    fun hasPendingSnapshot(): Boolean = snapshotDirty.get()
+
+    fun currentSnapshotVersion(): Long = snapshotVersion.get()
+
+    fun lastSnapshotPersistedVersion(): Long = lastPersistedVersion
+
+    fun snapshotRetryAttemptsUsed(): Int = snapshotRetryAttempt
 
     fun attachSnapshotSink(
         debounceMs: Long = 250L,
         sink: ((String) -> Unit)?
     ) {
-        snapshotSink = sink
-        snapshotDebounceMs = debounceMs.coerceAtLeast(0L)
+        synchronized(snapshotWriteLock) {
+            snapshotSink = sink
+            snapshotDebounceMs = debounceMs.coerceAtLeast(0L)
+            if (sink == null) {
+                scheduledPersistFuture?.cancel(false)
+                scheduledPersistFuture = null
+                snapshotScheduled.set(false)
+            }
+        }
     }
 
-    fun flushSnapshot() {
-        val sink = snapshotSink ?: return
-        if (!snapshotDirty.compareAndSet(true, false)) return
-        sink(exportSnapshotJson())
+    private fun scheduleSnapshotTaskLocked(delayMs: Long) {
+        if (snapshotSink == null) return
+        if (!snapshotScheduled.compareAndSet(false, true)) return
+        scheduledPersistFuture = persistExecutor.schedule(
+            {
+                snapshotScheduled.set(false)
+                flushSnapshot()
+            },
+            delayMs.coerceAtLeast(1L),
+            TimeUnit.MILLISECONDS
+        )
+    }
+
+    /**
+     * Persists the latest runtime snapshot atomically under [snapshotWriteLock].
+     * Keeps [snapshotDirty] true on sink failure so pending state is never dropped,
+     * prevents older versions from overwriting newer ones, and performs bounded retries.
+     */
+    fun flushSnapshot(): Boolean {
+        val sink = snapshotSink ?: return false
+        return synchronized(snapshotWriteLock) {
+            if (!snapshotDirty.get()) return@synchronized true
+            val versionToWrite = snapshotVersion.get()
+            if (versionToWrite <= lastPersistedVersion) {
+                snapshotDirty.set(false)
+                snapshotRetryAttempt = 0
+                lastSnapshotError = null
+                return@synchronized true
+            }
+            val payload = exportSnapshotJson()
+            val result = runCatching { sink(payload) }
+            if (result.isSuccess) {
+                lastPersistedVersion = versionToWrite
+                snapshotRetryAttempt = 0
+                lastSnapshotError = null
+                if (snapshotVersion.get() <= versionToWrite) {
+                    snapshotDirty.set(false)
+                } else {
+                    scheduleSnapshotTaskLocked(snapshotDebounceMs.coerceAtLeast(1L))
+                }
+                true
+            } else {
+                val err = result.exceptionOrNull()
+                lastSnapshotError = err?.message ?: err?.javaClass?.simpleName ?: "Snapshot persist failed"
+                Log.w(
+                    "UnifiedAgentRuntime",
+                    "Snapshot persist failed (version=$versionToWrite, retry=$snapshotRetryAttempt/$MAX_SNAPSHOT_RETRIES)",
+                    err
+                )
+                // Never clear snapshotDirty on failure; schedule bounded retry with backoff.
+                if (snapshotRetryAttempt < MAX_SNAPSHOT_RETRIES) {
+                    val backoffMs = snapshotRetryBackoffOverrideMs
+                        ?: SNAPSHOT_RETRY_BACKOFF_MS[snapshotRetryAttempt.coerceAtMost(SNAPSHOT_RETRY_BACKOFF_MS.lastIndex)]
+                    snapshotRetryAttempt++
+                    scheduleSnapshotTaskLocked(backoffMs.coerceAtLeast(1L))
+                }
+                false
+            }
+        }
     }
 
     private fun scheduleSnapshotPersist() {
-        val sink = snapshotSink ?: return
+        val version = snapshotVersion.incrementAndGet()
+        if (snapshotSink == null) return
+        snapshotDirty.set(true)
         if (snapshotDebounceMs <= 0L) {
-            sink(exportSnapshotJson())
+            flushSnapshot()
             return
         }
-        snapshotDirty.set(true)
-        if (snapshotScheduled.compareAndSet(false, true)) {
-            persistExecutor.schedule(
-                {
-                    snapshotScheduled.set(false)
-                    flushSnapshot()
-                },
-                snapshotDebounceMs,
-                TimeUnit.MILLISECONDS
-            )
+        synchronized(snapshotWriteLock) {
+            if (version > lastPersistedVersion) {
+                scheduleSnapshotTaskLocked(snapshotDebounceMs)
+            }
         }
     }
 
@@ -332,9 +420,26 @@ object UnifiedAgentRuntime {
             else -> descriptor.readinessState
         }
         _agents.update { current ->
+            val existing = current[descriptor.agentId]
+            val isDefaultIncoming =
+                descriptor.lifecycleState == AgentLifecycleState.IDLE ||
+                    descriptor.lifecycleState == AgentLifecycleState.REGISTERED
+            val mergedLifecycle = if (
+                existing != null &&
+                isDefaultIncoming &&
+                existing.lifecycleState != AgentLifecycleState.REGISTERED &&
+                existing.lifecycleState != AgentLifecycleState.IDLE
+            ) {
+                existing.lifecycleState
+            } else {
+                descriptor.lifecycleState
+            }
             current + (
                 descriptor.agentId to descriptor.copy(
+                    lifecycleState = mergedLifecycle,
                     readinessState = effectiveReadiness,
+                    activeProjectId = descriptor.activeProjectId ?: existing?.activeProjectId,
+                    activeCorrelationId = descriptor.activeCorrelationId ?: existing?.activeCorrelationId,
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
@@ -581,7 +686,9 @@ object UnifiedAgentRuntime {
             val providedId = approvalTicketId?.takeIf { it.isNotBlank() }
             if (providedId == null) {
                 recordTaskState(request.taskId, request.correlationId, request.targetAgentId, request.projectId, AgentLifecycleState.AWAITING_APPROVAL, parentTaskId, delegationDepth)
-                transitionLifecycle(request.targetAgentId, AgentLifecycleState.AWAITING_APPROVAL, request.projectId, request.correlationId)
+                if (activeTasksForAgent(request.targetAgentId).none { it.state == AgentLifecycleState.RUNNING }) {
+                    transitionLifecycle(request.targetAgentId, AgentLifecycleState.AWAITING_APPROVAL, request.projectId, request.correlationId)
+                }
                 val ticket = UnifiedApprovalEngine.openTicket(
                     correlationId = request.correlationId,
                     agentId = request.targetAgentId,
@@ -613,7 +720,9 @@ object UnifiedAgentRuntime {
                 expectedOperationFingerprint = fingerprint
             )
             if (consumed == null) {
-                transitionLifecycle(request.targetAgentId, AgentLifecycleState.AWAITING_APPROVAL, request.projectId, request.correlationId)
+                if (activeTasksForAgent(request.targetAgentId).none { it.state == AgentLifecycleState.RUNNING }) {
+                    transitionLifecycle(request.targetAgentId, AgentLifecycleState.AWAITING_APPROVAL, request.projectId, request.correlationId)
+                }
                 DevenSystemEventBus.emit(
                     type = DevenSystemEventType.APPROVAL_REQUIRED,
                     source = "UnifiedAgentRuntime",
@@ -766,6 +875,9 @@ object UnifiedAgentRuntime {
         if (current.agentId != agentId || current.correlationId != correlationId || isTerminalState(current.state)) {
             return false
         }
+        if (!isTerminalState(terminalState) && terminalState != AgentLifecycleState.PAUSED) {
+            return false
+        }
         recordTaskState(
             taskId = safeTaskId,
             correlationId = correlationId,
@@ -784,6 +896,8 @@ object UnifiedAgentRuntime {
                 projectId = projectId ?: current.projectId,
                 correlationId = correlationId
             )
+        } else {
+            scheduleSnapshotPersist()
         }
         when (terminalState) {
             AgentLifecycleState.COMPLETED -> {
@@ -982,7 +1096,17 @@ object UnifiedAgentRuntime {
     }
 
     fun clearForTest() {
-        snapshotDirty.set(false)
+        synchronized(snapshotWriteLock) {
+            scheduledPersistFuture?.cancel(false)
+            scheduledPersistFuture = null
+            snapshotScheduled.set(false)
+            snapshotDirty.set(false)
+            snapshotRetryAttempt = 0
+            lastSnapshotError = null
+            snapshotRetryBackoffOverrideMs = null
+            snapshotVersion.set(0L)
+            lastPersistedVersion = 0L
+        }
         _agents.value = emptyMap()
         _messages.value = emptyList()
         handlers.clear()

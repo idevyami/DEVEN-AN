@@ -783,22 +783,27 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                         "content",
                         "# $noteTitle\n\nSynthesized via DEVEN MCP JSON-RPC Bridge at $now.\n\n- [[DEVEN-Core-Architecture]]\n- [[MCP-Conduit-Bridge]]"
                     )
-                    var filePath = "/files/obsidian_vault/${noteTitle.replace(" ", "_")}.md"
+                    val safeName = noteTitle.replace(SAFE_VAULT_NAME_REGEX, "_").trim('_').take(48)
+                        .ifBlank { "mcp_note_${System.currentTimeMillis() % 1000}" }
+                    var filePath = "/files/obsidian_vault/$safeName.md"
                     var byteSize = contentBody.toByteArray().size
                     if (ctx != null) {
                         val vaultDir = File(ctx.filesDir, "obsidian_vault")
                         if (!vaultDir.exists()) vaultDir.mkdirs()
-                        val safeFile = File(
-                            vaultDir,
-                            noteTitle.replace(SAFE_VAULT_NAME_REGEX, "_").take(48) + ".md"
-                        )
+                        if (!vaultDir.isDirectory) {
+                            throw IllegalStateException("Obsidian vault directory unavailable.")
+                        }
+                        val safeFile = File(vaultDir, "$safeName.md")
+                        if (safeFile.parentFile?.canonicalPath != vaultDir.canonicalPath) {
+                            throw SecurityException("Rejected out-of-vault MCP write path.")
+                        }
                         val yamlHeader = "---\ntitle: \"$noteTitle\"\nfolder: \"$folder\"\nsynced_via: \"MCP-JSON-RPC-2.0\"\nupdated: \"$now\"\n---\n\n"
                         safeFile.writeText(yamlHeader + contentBody)
                         filePath = safeFile.absolutePath
                         byteSize = safeFile.length().toInt()
                     }
                     JSONObject().apply {
-                        put("status", "WRITTEN_TO_DISK")
+                        put("status", if (ctx != null) "WRITTEN_TO_DISK" else "SIMULATED_NO_CONTEXT")
                         put("filePath", filePath)
                         put("bytesWritten", byteSize)
                         put("folder", folder)
@@ -833,13 +838,41 @@ ${artifact.rawDirective} (Refined under focus: $refinementFocus)
                         notes = state.obsidianNotes,
                         isPersian = state.isPersian
                     )
-                    DevenPersistenceManager.writeNotebookLmBundleFiles(listOf(bundle) + state.notebookBundles)
+                    val writeRes = if (ctx != null) {
+                        val bundleDir = File(ctx.filesDir, "notebooklm_bundles")
+                        DevenPersistenceManager.writeNotebookLmBundleFilesToDir(bundleDir, listOf(bundle) + state.notebookBundles)
+                    } else {
+                        DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(listOf(bundle) + state.notebookBundles)
+                    }
+                    when (writeRes.status) {
+                        PersistenceWriteStatus.COMPLETED -> {
+                            executionMode = "LOCAL_NATIVE"
+                            rpcStatus = "LOCAL_NATIVE_SUCCESS"
+                        }
+                        PersistenceWriteStatus.PARTIAL -> {
+                            executionMode = "LOCAL_NATIVE"
+                            operationStatus = "PARTIAL"
+                            rpcStatus = "PARTIAL_WRITE"
+                        }
+                        PersistenceWriteStatus.FAILED -> {
+                            isError = true
+                            operationStatus = "FAILED"
+                            rpcStatus = "WRITE_FAILED"
+                        }
+                        PersistenceWriteStatus.QUEUED -> {
+                            operationStatus = "QUEUED"
+                            rpcStatus = "QUEUED"
+                        }
+                    }
                     JSONObject().apply {
                         put("bundleId", bundle.id)
                         put("bundleTitle", bundle.title)
                         put("totalWords", bundle.totalWords)
                         put("sourceCount", bundle.sourceCount)
                         put("citationsReady", bundle.citationsReady)
+                        put("writeStatus", writeRes.status.name)
+                        put("bundlesWritten", writeRes.succeededCount)
+                        if (writeRes.errorMessage != null) put("error", writeRes.errorMessage)
                         put("audioScriptPreview", bundle.podcastBriefingPrompt.take(180))
                     }
                 }
