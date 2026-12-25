@@ -151,6 +151,13 @@ object DevenPersistenceManager {
 
     private val runtimeSnapshotVersionCounter = AtomicLong(0L)
     private val lastCommittedRuntimeSnapshotVersion = AtomicLong(0L)
+    @Volatile
+    private var queuedRuntimeSnapshotVersion: Long = 0L
+    @Volatile
+    private var inFlightRuntimeSnapshotVersion: Long = 0L
+
+    internal fun queuedRuntimeSnapshotVersionForTest(): Long = queuedRuntimeSnapshotVersion
+    internal fun inFlightRuntimeSnapshotVersionForTest(): Long = inFlightRuntimeSnapshotVersion
 
     // Internal test seams (always null/false in production).
     internal var atomicReplaceOverride: ((tmp: File, target: File) -> Boolean)? = null
@@ -215,7 +222,8 @@ object DevenPersistenceManager {
         val action: () -> Unit,
         val onSuperseded: (() -> Unit)? = null,
         val onFailed: ((Throwable) -> Unit)? = null,
-        val clearErrorOnSuccess: Boolean = true
+        val clearErrorOnSuccess: Boolean = true,
+        val orderVersion: Long = 0L
     )
 
     private val queueLock = Any()
@@ -243,19 +251,37 @@ object DevenPersistenceManager {
         onSuperseded: (() -> Unit)? = null,
         onFailed: ((Throwable) -> Unit)? = null,
         clearErrorOnSuccess: Boolean = true,
+        orderVersion: Long = 0L,
+        onRejectedByOrder: ((existingVersion: Long) -> Unit)? = null,
         writeAction: () -> Unit
     ) {
         val gen: Long
         val previousJob: Job?
         val supersededWrite: PendingWrite?
+        var rejectedExistingVersion: Long = 0L
         synchronized(queueLock) {
-            gen = generationFor(key).incrementAndGet()
-            previousJob = pendingWriteJobs.remove(key)
-            supersededWrite = if (!asyncDebounceEnabled) {
-                pendingWriteActions.remove(key)
+            val existing = pendingWriteActions[key]
+            if (orderVersion > 0L && existing != null && existing.orderVersion >= orderVersion) {
+                rejectedExistingVersion = existing.orderVersion
+                gen = -1L
+                previousJob = null
+                supersededWrite = null
             } else {
-                pendingWriteActions.put(key, PendingWrite(gen, writeAction, onSuperseded, onFailed, clearErrorOnSuccess))
+                gen = generationFor(key).incrementAndGet()
+                previousJob = pendingWriteJobs.remove(key)
+                supersededWrite = if (!asyncDebounceEnabled) {
+                    pendingWriteActions.remove(key)
+                } else {
+                    pendingWriteActions.put(
+                        key,
+                        PendingWrite(gen, writeAction, onSuperseded, onFailed, clearErrorOnSuccess, orderVersion)
+                    )
+                }
             }
+        }
+        if (rejectedExistingVersion > 0L) {
+            onRejectedByOrder?.invoke(rejectedExistingVersion)
+            return
         }
         previousJob?.cancel()
         supersededWrite?.onSuperseded?.invoke()
@@ -271,6 +297,8 @@ object DevenPersistenceManager {
                             onPersistenceError?.invoke(key)
                             onFailed?.invoke(err)
                         }
+                } else {
+                    onSuperseded?.invoke()
                 }
             }
             return
@@ -1817,49 +1845,106 @@ object DevenPersistenceManager {
             completeOnce(false, "Application context unavailable")
             return
         }
-        val effectiveVersion = if (version > 0L) {
-            synchronized(runtimeVersionLock) {
-                runtimeSnapshotVersionCounter.updateAndGet { prev -> maxOf(prev, version) }
+        var rejectMessage: String? = null
+        val effectiveVersion = synchronized(runtimeVersionLock) {
+            val candidate = if (version > 0L) {
                 version
+            } else {
+                allocateNextRuntimeSnapshotVersion(ctx)
             }
-        } else {
-            allocateNextRuntimeSnapshotVersion(ctx)
+            val highestPendingOrActive = maxOf(queuedRuntimeSnapshotVersion, inFlightRuntimeSnapshotVersion)
+            if (highestPendingOrActive > 0L && candidate <= highestPendingOrActive) {
+                val kind = if (candidate == highestPendingOrActive) "duplicate" else "stale"
+                rejectMessage = "Rejected $kind runtime snapshot version $candidate <= queued/in-flight $highestPendingOrActive"
+            } else {
+                runtimeSnapshotVersionCounter.updateAndGet { prev -> maxOf(prev, candidate) }
+                if (asyncDebounceEnabled) {
+                    queuedRuntimeSnapshotVersion = candidate
+                }
+            }
+            candidate
+        }
+        val earlyReject = rejectMessage
+        if (earlyReject != null) {
+            Log.w(TAG, earlyReject)
+            completeOnce(false, earlyReject)
+            return
         }
         enqueueDebouncedWrite(
             key = KEY_SAVED_RUNTIME_SNAPSHOT_JSON,
             onSuperseded = {
+                synchronized(runtimeVersionLock) {
+                    if (queuedRuntimeSnapshotVersion == effectiveVersion) {
+                        queuedRuntimeSnapshotVersion = 0L
+                    }
+                }
                 completeOnce(false, "Superseded by newer runtime snapshot version")
             },
             onFailed = { err ->
+                synchronized(runtimeVersionLock) {
+                    if (queuedRuntimeSnapshotVersion == effectiveVersion) {
+                        queuedRuntimeSnapshotVersion = 0L
+                    }
+                    if (inFlightRuntimeSnapshotVersion == effectiveVersion) {
+                        inFlightRuntimeSnapshotVersion = 0L
+                    }
+                }
                 completeOnce(false, err.message ?: err.javaClass.simpleName)
             },
-            clearErrorOnSuccess = false
+            clearErrorOnSuccess = false,
+            orderVersion = effectiveVersion,
+            onRejectedByOrder = { existingVer ->
+                val kind = if (effectiveVersion == existingVer) "duplicate" else "stale"
+                completeOnce(false, "Rejected $kind runtime snapshot version $effectiveVersion <= queued $existingVer")
+            }
         ) {
-            val committed = runCatching {
-                val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val persistedVersion = maxOf(
-                    lastCommittedRuntimeSnapshotVersion.get(),
-                    sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
-                )
-                if (effectiveVersion <= persistedVersion) {
-                    val kind = if (effectiveVersion == persistedVersion) "duplicate" else "stale"
-                    return@runCatching false to "Rejected $kind runtime snapshot version $effectiveVersion <= $persistedVersion"
+            synchronized(runtimeVersionLock) {
+                if (queuedRuntimeSnapshotVersion == effectiveVersion) {
+                    queuedRuntimeSnapshotVersion = 0L
                 }
-                val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
-                    ?: sp.edit()
-                        .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
-                        .putLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, effectiveVersion)
-                        .commit()
-                if (ok) {
-                    lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
-                    com.example.core.UnifiedAgentRuntime.bumpSnapshotVersionAtLeast(effectiveVersion)
-                    true to null
-                } else {
-                    false to "SharedPreferences commit returned false for runtime snapshot"
+                if (inFlightRuntimeSnapshotVersion < effectiveVersion) {
+                    inFlightRuntimeSnapshotVersion = effectiveVersion
                 }
-            }.getOrElse { err ->
-                Log.w(TAG, "Failed committing runtime snapshot version=$effectiveVersion", err)
-                false to (err.message ?: err.javaClass.simpleName)
+            }
+            val committed = try {
+                runCatching {
+                    val highestQueuedOrActive = synchronized(runtimeVersionLock) {
+                        maxOf(queuedRuntimeSnapshotVersion, inFlightRuntimeSnapshotVersion)
+                    }
+                    if (effectiveVersion < highestQueuedOrActive) {
+                        return@runCatching false to "Rejected stale runtime snapshot version $effectiveVersion < active/queued $highestQueuedOrActive"
+                    }
+                    val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val persistedVersion = maxOf(
+                        lastCommittedRuntimeSnapshotVersion.get(),
+                        sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
+                    )
+                    if (effectiveVersion <= persistedVersion) {
+                        val kind = if (effectiveVersion == persistedVersion) "duplicate" else "stale"
+                        return@runCatching false to "Rejected $kind runtime snapshot version $effectiveVersion <= $persistedVersion"
+                    }
+                    val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
+                        ?: sp.edit()
+                            .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
+                            .putLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, effectiveVersion)
+                            .commit()
+                    if (ok) {
+                        lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
+                        com.example.core.UnifiedAgentRuntime.bumpSnapshotVersionAtLeast(effectiveVersion)
+                        true to null
+                    } else {
+                        false to "SharedPreferences commit returned false for runtime snapshot"
+                    }
+                }.getOrElse { err ->
+                    Log.w(TAG, "Failed committing runtime snapshot version=$effectiveVersion", err)
+                    false to (err.message ?: err.javaClass.simpleName)
+                }
+            } finally {
+                synchronized(runtimeVersionLock) {
+                    if (inFlightRuntimeSnapshotVersion == effectiveVersion) {
+                        inFlightRuntimeSnapshotVersion = 0L
+                    }
+                }
             }
             if (committed.first) {
                 lastWriteErrorByKey.remove(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
@@ -1928,6 +2013,10 @@ object DevenPersistenceManager {
         notebookLmGeneration.set(0L)
         runtimeSnapshotVersionCounter.set(0L)
         lastCommittedRuntimeSnapshotVersion.set(0L)
+        synchronized(runtimeVersionLock) {
+            queuedRuntimeSnapshotVersion = 0L
+            inFlightRuntimeSnapshotVersion = 0L
+        }
         lastWriteErrorByKey.clear()
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
