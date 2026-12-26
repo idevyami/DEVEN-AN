@@ -661,7 +661,7 @@ internal class MainCouncilAndVaultCoordinator(
                         generatingIndicatorText = signature.generatingBusyIndicators.firstOrNull()
                             ?: app.generatingIndicatorText,
                         selectorConfidence = signature.confidencePercent,
-                        teachModeVerified = true
+                        teachModeVerified = signature.isUserCalibrated
                     )
                 } else app
             }
@@ -697,13 +697,37 @@ internal class MainCouncilAndVaultCoordinator(
                 installedAiApps = updatedApps,
                 accessibilityTelemetry = state.accessibilityTelemetry.copy(
                     automationLogs = listOf(
-                        "[$now] TeachModeRegistry reset $appName to factory verified selectors"
+                        "[$now] TeachModeRegistry reset $appName to unverified estimate defaults"
                     ) + state.accessibilityTelemetry.automationLogs.take(14)
                 ),
                 lastStatusBanner = if (state.isPersian) {
-                    "نگاشت TeachModeRegistry برای «$appName» به حالت پیش‌فرض کارخانه بازنشانی شد."
+                    "نگاشت TeachModeRegistry برای «$appName» به حالت برآورد تأییدنشده بازنشانی شد."
                 } else {
-                    "Reset TeachModeRegistry signature for $appName to factory defaults."
+                    "Reset TeachModeRegistry signature for $appName to unverified estimate defaults."
+                }
+            )
+        }
+    }
+
+    fun resetAllTeachModeRegistrySignatures() {
+        val cleared = TeachModeRegistry.resetAllSignaturesToDefault()
+        val defaultApps = AccessibilityController.createDefaultInstalledAiApps().associateBy { it.id }
+        val now = timeFormat.format(Date())
+        _uiState.update { state ->
+            val updatedApps = state.installedAiApps.map { app ->
+                defaultApps[app.id] ?: app
+            }
+            state.copy(
+                installedAiApps = updatedApps,
+                accessibilityTelemetry = state.accessibilityTelemetry.copy(
+                    automationLogs = listOf(
+                        "[$now] TeachModeRegistry reset all calibrations ($cleared override(s) cleared)"
+                    ) + state.accessibilityTelemetry.automationLogs.take(14)
+                ),
+                lastStatusBanner = if (state.isPersian) {
+                    "همه کالیبراسیون‌های Teach Mode ($cleared مورد) به برآورد تأییدنشده بازنشانی شدند."
+                } else {
+                    "Reset all Teach Mode calibrations ($cleared cleared) to unverified estimates."
                 }
             )
         }

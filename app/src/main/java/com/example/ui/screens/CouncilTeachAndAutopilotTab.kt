@@ -792,6 +792,9 @@ internal fun CouncilTeachAndAutopilotTab(
                 onResetSignature = { appId ->
                     viewModel.resetTeachModeRegistrySignature(appId)
                 },
+                onResetAllSignatures = {
+                    viewModel.resetAllTeachModeRegistrySignatures()
+                },
                 onNotify = { msg -> viewModel.notifyBanner(msg) }
             )
         }

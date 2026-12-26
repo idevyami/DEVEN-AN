@@ -95,6 +95,8 @@ jobs:
           --tests "com.example.DevenWave55*"
           --tests "com.example.DevenWave56*"
           --tests "com.example.DevenWave57*"
+          --tests "com.example.DevenWave58*"
+          --tests "com.example.DevenWave59*"
 
       - name: Upload unit test report on failure
         if: failure()
@@ -191,6 +193,25 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Validate ci/google-services.ci.json fixture
+        run: |
+          python3 - <<'PY'
+          import json
+          with open("ci/google-services.ci.json", "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data["project_info"]["project_id"] == "deven-ci-fixture", "Unexpected project_id"
+          clients = data["client"]
+          assert len(clients) >= 1, "Missing client entry"
+          client = clients[0]
+          pkg = client["client_info"]["android_client_info"]["package_name"]
+          assert pkg == "com.aistudio.orchestrator.kxmpzq", f"Unexpected package_name: {pkg}"
+          oauth = client.get("oauth_client", [])
+          assert len(oauth) >= 1 and oauth[0].get("client_type") == 3, "Missing client_type 3 oauth_client"
+          api_key = client["api_key"][0]["current_key"]
+          assert api_key.startswith("CI-PLACEHOLDER"), "Fixture API key must remain a CI placeholder"
+          print("ci/google-services.ci.json validated OK")
+          PY
+
       - name: Prepare google-services.json (CI secret or deterministic fixture)
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -205,6 +226,35 @@ jobs:
             echo "Provisioned app/google-services.json from ci/google-services.ci.json fixture"
           fi
 
+      - name: Ensure debug.keystore exists for CI APK signing
+        run: |
+          if [ -f debug.keystore ]; then
+            echo "Using existing debug.keystore"
+          elif [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          else
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated ephemeral CI-only debug.keystore"
+          fi
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Pre-build debug & androidTest APKs before emulator boot
+        run: ./gradlew :app:packageDebug :app:packageDebugAndroidTest --no-daemon --stacktrace
+
       - name: Run DevenFilesystemDurabilityInstrumentedTest on API ${{ matrix.api-level }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -214,7 +264,7 @@ jobs:
           profile: Nexus 6
           disable-animations: true
           script: >
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
             -Pandroid.testInstrumentationRunnerArguments.class=com.example.DevenFilesystemDurabilityInstrumentedTest
 
       - name: Upload instrumented test report on failure

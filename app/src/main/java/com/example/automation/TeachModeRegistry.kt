@@ -527,7 +527,7 @@ object TeachModeRegistry {
                 generatingBusyIndicators = busyList,
                 stabilityWindowMs = obj.optLong("stabilityWindowMs", base.stabilityWindowMs),
                 confidencePercent = obj.optInt("confidence", 99),
-                isUserCalibrated = true,
+                isUserCalibrated = obj.optBoolean("isUserCalibrated", true),
                 lastVerifiedTimestamp = obj.optString("verifiedAt", "User Calibrated")
             )
         } catch (e: Exception) {
@@ -559,12 +559,13 @@ object TeachModeRegistry {
                 put("busyIndicators", JSONArray(signature.generatingBusyIndicators))
                 put("stabilityWindowMs", signature.stabilityWindowMs)
                 put("confidence", signature.confidencePercent)
+                put("isUserCalibrated", signature.isUserCalibrated)
                 put("verifiedAt", signature.lastVerifiedTimestamp)
             }
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString("$KEY_PREFIX${signature.appId}", obj.toString())
-                .apply()
+                .commit()
         } catch (e: Exception) {
             Log.w("TeachModeRegistry", "Failed to save signature for ${signature.appId}", e)
         }
@@ -579,6 +580,151 @@ object TeachModeRegistry {
                 .commit()
         } catch (e: Exception) {
             Log.w("TeachModeRegistry", "Failed to reset signature for $appId", e)
+        }
+    }
+
+    fun resetAllSignaturesToDefault(): Int {
+        val ctx = appContext() ?: return 0
+        return try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val keys = prefs.all.keys.filter { it.startsWith(KEY_PREFIX) }
+            val editor = prefs.edit()
+            keys.forEach { editor.remove(it) }
+            editor.commit()
+            keys.size
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to reset all signatures", e)
+            0
+        }
+    }
+
+    private const val MAX_IMPORT_JSON_BYTES = 64_000
+    const val IMPORTED_UNVERIFIED_TIMESTAMP = "Imported — Confirm On Device"
+
+    /**
+     * Parses and validates a pasted TeachModeRegistry JSON payload.
+     * Imported signatures are ALWAYS marked unverified (`isUserCalibrated = false`,
+     * `confidencePercent = 45`) until explicitly confirmed on the target device.
+     */
+    fun parseAndValidateSignatureJson(
+        rawJson: String,
+        expectedAppId: String? = null
+    ): Result<TeachModeAppSignature> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("JSON payload is empty."))
+        }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_JSON_BYTES) {
+            return Result.failure(IllegalArgumentException("JSON payload exceeds 64 KB limit."))
+        }
+        return try {
+            val root = JSONObject(trimmed)
+            val appId = root.optString("appId", "").trim().take(80)
+            val packageName = root.optString("packageName", "").trim().take(160)
+            if (appId.isBlank()) {
+                return Result.failure(IllegalArgumentException("Missing required field: appId"))
+            }
+            if (packageName.isBlank()) {
+                return Result.failure(IllegalArgumentException("Missing required field: packageName"))
+            }
+            if (!expectedAppId.isNullOrBlank() && appId != expectedAppId) {
+                return Result.failure(
+                    IllegalArgumentException("appId mismatch: JSON is for '$appId', selected app is '$expectedAppId'.")
+                )
+            }
+            val appName = root.optString("appName", builtInSignatures[appId]?.appName ?: appId)
+                .trim()
+                .take(80)
+                .ifBlank { appId }
+
+            val inputObj = root.optJSONObject("inputMapping")
+            val sendObj = root.optJSONObject("sendButtonMapping")
+            val respObj = root.optJSONObject("responseExtractionMapping")
+
+            val primaryInput = (inputObj?.optString("primaryViewId") ?: root.optString("primaryInput"))
+                .trim()
+                .take(256)
+            if (primaryInput.isBlank()) {
+                return Result.failure(IllegalArgumentException("Missing required field: inputMapping.primaryViewId"))
+            }
+
+            fun readStringList(obj: JSONObject?, key: String, fallbackKey: String): List<String> {
+                val arr = obj?.optJSONArray(key) ?: root.optJSONArray(fallbackKey) ?: return emptyList()
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length().coerceAtMost(16)) {
+                    val v = arr.optString(i, "").trim().take(180)
+                    if (v.isNotEmpty()) out.add(v)
+                }
+                return out
+            }
+
+            val base = builtInSignatures[appId] ?: TeachModeAppSignature(
+                appId = appId,
+                appName = appName,
+                packageName = packageName,
+                primaryInputSelector = primaryInput,
+                fallbackInputSelectors = emptyList(),
+                inputHintKeywords = emptyList(),
+                primarySendSelector = "",
+                fallbackSendSelectors = emptyList(),
+                sendContentDescriptions = emptyList(),
+                primaryResponseSelector = "",
+                fallbackResponseSelectors = emptyList(),
+                generatingBusyIndicators = emptyList(),
+                completionReadyIndicators = emptyList()
+            )
+
+            val injectionStrategyName = inputObj?.optString("injectionStrategy")
+                ?: root.optString("injectionStrategy", base.injectionStrategy.name)
+            val injectionStrategy = PromptInjectionStrategy.entries.firstOrNull {
+                it.name.equals(injectionStrategyName, ignoreCase = true)
+            } ?: base.injectionStrategy
+
+            val anchorStrategyName = sendObj?.optString("anchorStrategy")
+                ?: root.optString("sendAnchorStrategy", base.sendAnchorStrategy.name)
+            val sendAnchorStrategy = SendButtonAnchorStrategy.entries.firstOrNull {
+                it.name.equals(anchorStrategyName, ignoreCase = true)
+            } ?: base.sendAnchorStrategy
+
+            val primarySend = (sendObj?.optString("primaryViewId") ?: root.optString("primarySend"))
+                .trim()
+                .take(256)
+            val primaryResponse = (respObj?.optString("primaryViewId") ?: root.optString("primaryResponse"))
+                .trim()
+                .take(256)
+
+            val preSendDelayMs = (sendObj?.optLong("preSendDelayMs", base.preSendDelayMs)
+                ?: root.optLong("preSendDelayMs", base.preSendDelayMs))
+                .coerceIn(0L, 5_000L)
+            val stabilityWindowMs = (respObj?.optLong("stabilityWindowMs", base.stabilityWindowMs)
+                ?: root.optLong("stabilityWindowMs", base.stabilityWindowMs))
+                .coerceIn(200L, 10_000L)
+
+            val imported = TeachModeAppSignature(
+                appId = appId,
+                appName = appName,
+                packageName = packageName,
+                primaryInputSelector = primaryInput,
+                fallbackInputSelectors = readStringList(inputObj, "fallbackViewIds", "fallbackInputs"),
+                inputHintKeywords = readStringList(inputObj, "hintKeywords", "inputHints"),
+                injectionStrategy = injectionStrategy,
+                primarySendSelector = primarySend,
+                fallbackSendSelectors = readStringList(sendObj, "fallbackViewIds", "fallbackSends"),
+                sendContentDescriptions = readStringList(sendObj, "contentDescriptions", "sendDescs"),
+                sendAnchorStrategy = sendAnchorStrategy,
+                preSendDelayMs = preSendDelayMs,
+                primaryResponseSelector = primaryResponse,
+                fallbackResponseSelectors = readStringList(respObj, "fallbackViewIds", "fallbackResponses"),
+                generatingBusyIndicators = readStringList(respObj, "busyIndicators", "busyIndicators"),
+                completionReadyIndicators = readStringList(respObj, "completionIndicators", "completionIndicators"),
+                stabilityWindowMs = stabilityWindowMs,
+                confidencePercent = 45,
+                isUserCalibrated = false,
+                lastVerifiedTimestamp = IMPORTED_UNVERIFIED_TIMESTAMP
+            )
+            Result.success(imported)
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Invalid JSON format: ${e.message ?: e.javaClass.simpleName}"))
         }
     }
 

@@ -641,6 +641,7 @@ class MainViewModel : ViewModel() {
         councilAndVaultCoordinator.saveTeachModeSelectorsForApp(appId, inputSelector, sendSelector, responseSelector, busyIndicator)
     fun commitTeachModeRegistrySignature(signature: TeachModeAppSignature) = councilAndVaultCoordinator.commitTeachModeRegistrySignature(signature)
     fun resetTeachModeRegistrySignature(appId: String) = councilAndVaultCoordinator.resetTeachModeRegistrySignature(appId)
+    fun resetAllTeachModeRegistrySignatures() = councilAndVaultCoordinator.resetAllTeachModeRegistrySignatures()
     fun runSixStageAutomationSimulationTest() = councilAndVaultCoordinator.runSixStageAutomationSimulationTest()
     fun captureLiveWindowInspectorDump() = councilAndVaultCoordinator.captureLiveWindowInspectorDump()
     fun selectExternalAgentTarget(target: ExternalAgentTarget) = councilAndVaultCoordinator.selectExternalAgentTarget(target)

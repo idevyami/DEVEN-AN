@@ -24,10 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -38,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,10 +95,13 @@ fun TeachModeRegistryComponent(
     onSelectApp: (String) -> Unit,
     onCommitSignature: (TeachModeAppSignature) -> Unit,
     onResetSignature: (String) -> Unit,
+    onResetAllSignatures: (() -> Unit)? = null,
     onNotify: (String) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showResetAllConfirm by remember { mutableStateOf(false) }
 
     val selectedProfile = installedApps.firstOrNull { it.id == selectedAppId }
         ?: installedApps.firstOrNull()
@@ -835,7 +842,139 @@ fun TeachModeRegistryComponent(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showImportDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("teach_import_json_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (L.isDarkTheme) BorderStroke(0.5.dp, VoidemPrimaryAccent.copy(alpha = 0.55f)) else BorderStroke(1.dp, VoidemPrimaryAccent)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FileUpload,
+                        contentDescription = if (isPersian) "ورود JSON" else "Import JSON",
+                        tint = VoidemPrimaryAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isPersian) "ورود JSON" else "Import JSON",
+                        color = VoidemPrimaryAccent,
+                        fontSize = 11.sp,
+                        fontFamily = AppFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { showResetAllConfirm = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("teach_reset_all_calibrations_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (L.isDarkTheme) BorderStroke(0.5.dp, VoidemWarning.copy(alpha = 0.5f)) else BorderStroke(1.dp, VoidemWarning)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = if (isPersian) "بازنشانی همه" else "Reset all calibrations",
+                        tint = VoidemWarning,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isPersian) "بازنشانی همه" else "Reset All",
+                        color = VoidemWarning,
+                        fontSize = 11.sp,
+                        fontFamily = AppFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
+    }
+
+    if (showImportDialog) {
+        TeachModeImportJsonDialog(
+            selectedAppId = selectedProfile.id,
+            selectedAppName = selectedProfile.name,
+            isPersian = isPersian,
+            onImportValidatedSignature = { imported ->
+                onCommitSignature(imported)
+                showImportDialog = false
+                onNotify(
+                    if (isPersian) {
+                        "امضای «${imported.appName}» به‌عنوان برآورد تأییدنشده (۴۵٪) وارد شد. پیش از استفاده روی دستگاه تأیید کنید."
+                    } else {
+                        "Imported ${imported.appName} selectors as Unverified Estimate (45%). Confirm on device before calibrating."
+                    }
+                )
+            },
+            onDismiss = { showImportDialog = false }
+        )
+    }
+
+    if (showResetAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetAllConfirm = false },
+            title = {
+                Text(
+                    text = if (isPersian) "بازنشانی همه کالیبراسیون‌ها؟" else "Reset All Calibrations?",
+                    fontFamily = AppFontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isPersian) {
+                        "همه تنظیمات Teach Mode به برآورد تأییدنشده (۴۵٪) بازنشانی می‌شوند."
+                    } else {
+                        "All saved Teach Mode overrides will revert to Unverified Estimate (45%)."
+                    },
+                    fontFamily = AppFontFamily,
+                    fontSize = 12.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetAllConfirm = false
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (onResetAllSignatures != null) {
+                            onResetAllSignatures()
+                        } else {
+                            TeachModeRegistry.resetAllSignaturesToDefault()
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("teach_reset_all_confirm_button")
+                ) {
+                    Text(
+                        text = if (isPersian) "تأیید بازنشانی" else "Reset All",
+                        color = VoidemWarning,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetAllConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(text = if (isPersian) "انصراف" else "Cancel")
+                }
+            }
+        )
     }
 }
 

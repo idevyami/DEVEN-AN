@@ -62,6 +62,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val SAFE_DIAGNOSTIC_KEY_REGEX = Regex("[^A-Za-z0-9_.-]")
+
+internal fun sanitizeDiagnosticKeyName(rawKey: String): String {
+    return rawKey.substringAfterLast('/').substringAfterLast('\\')
+        .replace(SAFE_DIAGNOSTIC_KEY_REGEX, "_")
+        .trim('_')
+        .take(48)
+        .ifBlank { "unknown_key" }
+}
+
 internal fun buildDevenDiagnosticsText(
     isPersian: Boolean,
     isDarkTheme: Boolean,
@@ -78,12 +88,17 @@ internal fun buildDevenDiagnosticsText(
     } else {
         "kimi.com"
     }
+    val sanitizedFailedKeys = persistenceHealth.failedKeys
+        .take(5)
+        .map(::sanitizeDiagnosticKeyName)
+        .ifEmpty { listOf("none") }
+        .joinToString(",")
     return buildString {
         appendLine("DEVEN Diagnostics")
         appendLine("version=${BuildConfig.VERSION_NAME} (sdk=${Build.VERSION.SDK_INT})")
         appendLine("locale=${if (isPersian) "fa-IR (RTL)" else "en-US (LTR)"} theme=${if (isDarkTheme) "dark" else "light"} proMode=$isProMode")
         appendLine("pendingIo=${storageStats.pendingWritesCount} pendingDebounced=${persistenceHealth.pendingDebouncedWritesCount} pendingSnapshot=${persistenceHealth.hasPendingSnapshot}")
-        appendLine("failedKeys=${persistenceHealth.failedKeys.size} hasAnyIssue=${persistenceHealth.hasAnyIssue}")
+        appendLine("failedKeys=${persistenceHealth.failedKeys.size} failedKeyNames=$sanitizedFailedKeys hasAnyIssue=${persistenceHealth.hasAnyIssue}")
         appendLine("lastFlushAtMs=${persistenceHealth.lastSuccessfulFlushAtMs} lastSnapshotPersistAtMs=${persistenceHealth.lastSuccessfulSnapshotPersistAtMs}")
         appendLine("kimiDomain=$kimiDomain calibratedSelectors=$calibratedCount/${builtInApps.size}")
     }.trim()

@@ -260,12 +260,17 @@ object DevenPersistenceManager {
     )
 
     private val queueLock = Any()
+    private val flushTimestampPersistLock = Any()
     private val runtimeVersionLock = Any()
+    private var queueMutationSequence: Long = 0L
     private val pendingWriteJobs = ConcurrentHashMap<String, Job>()
     private val pendingWriteActions = ConcurrentHashMap<String, PendingWrite>()
     private val pendingWriteGenerations = ConcurrentHashMap<String, AtomicLong>()
     private val lastWriteErrorByKey = ConcurrentHashMap<String, String>()
     private val writeLocks = ConcurrentHashMap<String, Any>()
+
+    @Volatile
+    internal var beforeFlushTimestampDecisionForTest: (() -> Unit)? = null
 
     private fun lockFor(key: String): Any = writeLocks.computeIfAbsent(key) { Any() }
     private fun generationFor(key: String): AtomicLong = pendingWriteGenerations.computeIfAbsent(key) { AtomicLong(0L) }
@@ -324,6 +329,7 @@ object DevenPersistenceManager {
                 supersededWrite = null
             } else {
                 gen = generationFor(key).incrementAndGet()
+                queueMutationSequence++
                 previousJob = pendingWriteJobs.remove(key)
                 supersededWrite = if (!useAsync) {
                     pendingWriteActions.remove(key)
@@ -352,7 +358,10 @@ object DevenPersistenceManager {
                         }
                         .onFailure { err ->
                             val msg = err.message ?: err.javaClass.simpleName
-                            lastWriteErrorByKey[key] = msg
+                            synchronized(queueLock) {
+                                queueMutationSequence++
+                                lastWriteErrorByKey[key] = msg
+                            }
                             notifyHealthChanged()
                             Log.w(TAG, "Immediate persistence write failed for key=$key", err)
                             onPersistenceError?.invoke(key)
@@ -385,7 +394,10 @@ object DevenPersistenceManager {
                     }
                     .onFailure { err ->
                         val msg = err.message ?: err.javaClass.simpleName
-                        lastWriteErrorByKey[key] = msg
+                        synchronized(queueLock) {
+                            queueMutationSequence++
+                            lastWriteErrorByKey[key] = msg
+                        }
                         notifyHealthChanged()
                         Log.w(TAG, "Debounced persistence write failed for key=$key", err)
                         onPersistenceError?.invoke(key)
@@ -425,11 +437,33 @@ object DevenPersistenceManager {
                 }
             }
         }
-        val remaining = synchronized(queueLock) { pendingWriteActions.size }
-        if (attempted > 0 && failed == 0 && remaining == 0 && lastWriteErrorByKey.isEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            lastSuccessfulFlushAtMs = nowMs
-            saveLastSuccessfulFlushAtMs(nowMs)
+        beforeFlushTimestampDecisionForTest?.invoke()
+        val remaining: Int
+        var stampedAtMs: Long? = null
+        var capturedSeq = 0L
+        synchronized(queueLock) {
+            remaining = pendingWriteActions.size
+            if (attempted > 0 && failed == 0 && remaining == 0 && lastWriteErrorByKey.isEmpty()) {
+                val nowMs = System.currentTimeMillis()
+                val nextTimestamp = maxOf(lastSuccessfulFlushAtMs, nowMs)
+                lastSuccessfulFlushAtMs = nextTimestamp
+                stampedAtMs = nextTimestamp
+                capturedSeq = queueMutationSequence
+            }
+        }
+        val finalizedTimestamp = stampedAtMs
+        if (finalizedTimestamp != null) {
+            synchronized(flushTimestampPersistLock) {
+                val stillClean = synchronized(queueLock) {
+                    queueMutationSequence == capturedSeq &&
+                        pendingWriteActions.isEmpty() &&
+                        lastWriteErrorByKey.isEmpty() &&
+                        lastSuccessfulFlushAtMs == finalizedTimestamp
+                }
+                if (stillClean) {
+                    saveLastSuccessfulFlushAtMs(finalizedTimestamp)
+                }
+            }
             notifyHealthChanged()
         }
         return FlushWriteOutcome(
@@ -502,7 +536,10 @@ object DevenPersistenceManager {
                     .onFailure { err ->
                         result = KeyFlushResult.FAILED
                         val msg = err.message ?: err.javaClass.simpleName
-                        lastWriteErrorByKey[key] = msg
+                        synchronized(queueLock) {
+                            queueMutationSequence++
+                            lastWriteErrorByKey[key] = msg
+                        }
                         notifyHealthChanged()
                         Log.w(TAG, "Flushed persistence write failed for key=$key", err)
                         onPersistenceError?.invoke(key)
@@ -1407,11 +1444,17 @@ object DevenPersistenceManager {
 
     fun saveLastSuccessfulFlushAtMs(timestampMs: Long) {
         val ctx = appContext() ?: return
-        runCatching {
-            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, timestampMs.coerceAtLeast(0L))
-                .apply()
+        val safeTs = timestampMs.coerceAtLeast(0L)
+        synchronized(flushTimestampPersistLock) {
+            runCatching {
+                val prefs = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                val existing = prefs.getLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, 0L)
+                if (safeTs >= existing) {
+                    prefs.edit()
+                        .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, safeTs)
+                        .commit()
+                }
+            }
         }
     }
 
@@ -2280,10 +2323,14 @@ object DevenPersistenceManager {
             queuedRuntimeSnapshotVersion = 0L
             inFlightRuntimeSnapshotVersion = 0L
         }
-        lastWriteErrorByKey.clear()
+        beforeFlushTimestampDecisionForTest = null
+        synchronized(queueLock) {
+            queueMutationSequence = 0L
+            lastWriteErrorByKey.clear()
+            lastSuccessfulFlushAtMs = 0L
+        }
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
-        lastSuccessfulFlushAtMs = 0L
         appContext()?.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
             ?.edit()
             ?.remove(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS)
