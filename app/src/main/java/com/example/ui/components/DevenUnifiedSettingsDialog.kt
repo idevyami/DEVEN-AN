@@ -44,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -483,6 +484,23 @@ fun DevenUnifiedSettingsDialog(
                                 )
                             }
                         }
+
+                        val flushTimestampLabel = remember(persistenceHealth.lastSuccessfulFlushAtMs, isPersian) {
+                            if (persistenceHealth.lastSuccessfulFlushAtMs <= 0L) {
+                                if (isPersian) "آخرین ذخیره موفق: هنوز ثبت نشده" else "Last successful flush: Not flushed yet"
+                            } else {
+                                val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                                val timeStr = fmt.format(java.util.Date(persistenceHealth.lastSuccessfulFlushAtMs))
+                                if (isPersian) "آخرین ذخیره موفق: $timeStr" else "Last successful flush: $timeStr"
+                            }
+                        }
+                        Text(
+                            text = flushTimestampLabel,
+                            color = if (persistenceHealth.lastSuccessfulFlushAtMs > 0L) VoidemSuccess else VoidemSecondaryText,
+                            fontSize = 10.5.sp,
+                            fontFamily = MonoFontFamily,
+                            modifier = Modifier.testTag("settings_last_flush_text")
+                        )
 
                         if (persistenceHealth.hasAnyIssue) {
                             val hasError = persistenceHealth.failedKeys.isNotEmpty() ||

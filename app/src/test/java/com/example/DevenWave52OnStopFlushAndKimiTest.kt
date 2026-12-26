@@ -128,15 +128,28 @@ class DevenWave52OnStopFlushAndKimiTest {
         val release = CountDownLatch(1)
         val callbackLatch = CountDownLatch(1)
         val completedWithinTimeout = AtomicBoolean(true)
+        val beforeFlushRan = AtomicBoolean(false)
+        val savedCallback = AtomicBoolean(false)
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
 
         try {
+            DevenPersistenceManager.saveRuntimeSnapshotJsonWithAck(
+                rawJson = """{"w52_timeout":77}""",
+                version = 77L,
+                useAsync = true
+            ) { ok, _ ->
+                if (ok) savedCallback.set(true)
+            }
             val startNs = System.nanoTime()
             val future = DevenPersistenceManager.flushOnLifecycleStopAsync(
                 timeoutMs = 120L,
                 beforeFlush = {
+                    events.add("beforeFlush")
+                    beforeFlushRan.set(true)
                     release.await(3, TimeUnit.SECONDS)
                 },
                 onComplete = { ok ->
+                    events.add("onComplete:$ok")
                     completedWithinTimeout.set(ok)
                     callbackLatch.countDown()
                 }
@@ -145,8 +158,13 @@ class DevenWave52OnStopFlushAndKimiTest {
             assertTrue("Caller must return immediately on slow flush (took ${elapsedMs}ms)", elapsedMs < 150L)
             assertTrue("Timeout callback must fire", callbackLatch.await(3, TimeUnit.SECONDS))
             assertFalse("Callback must report false when flush exceeds timeout", completedWithinTimeout.get())
+            assertTrue("beforeFlush must have started prior to timeout", beforeFlushRan.get())
+            assertEquals("beforeFlush", events.first())
             release.countDown()
             assertTrue("Slow flush must still finish cleanly after release", future.get(3, TimeUnit.SECONDS))
+            assertEquals("Queued snapshot must not be lost after timeout", 77L, DevenPersistenceManager.loadRuntimeSnapshotVersion())
+            assertEquals("""{"w52_timeout":77}""", DevenPersistenceManager.loadRuntimeSnapshotJson())
+            assertEquals(0, DevenPersistenceManager.pendingWriteCount())
         } finally {
             release.countDown()
         }

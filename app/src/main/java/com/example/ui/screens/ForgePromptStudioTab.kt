@@ -240,19 +240,24 @@ internal fun ForgePromptStudioTab(
                         items(quickPromptTemplates, key = { it.first }) { (label, fullPrompt) ->
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { promptDirectiveInput = fullPrompt },
                                 shape = RoundedCornerShape(10.dp),
                                 color = VoidemPrimaryAccent.copy(alpha = 0.12f),
                                 border = BorderStroke(1.dp, VoidemPrimaryAccent.copy(alpha = 0.4f))
                             ) {
-                                Text(
-                                    text = label,
-                                    color = VoidemPrimaryAccent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = VoidemPrimaryAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

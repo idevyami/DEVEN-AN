@@ -87,6 +87,17 @@ class DevenWave53FleetFilterAndKimiDomainTest {
         val kimiByPkg = filterInstalledAiApps(base, "com.moonshot.kimichat", FleetFilterMode.ACTIVE_IN_COUNCIL)
         assertEquals(listOf("app_kimi"), kimiByPkg.map { it.id })
 
+        val kimiByProvider = filterInstalledAiApps(base, "Moonshot AI", FleetFilterMode.ALL)
+        assertEquals(listOf("app_kimi"), kimiByProvider.map { it.id })
+
+        val kimiRoleEn = base.first { it.id == "app_kimi" }.defaultRole.titleEn
+        val kimiByRoleEn = filterInstalledAiApps(base, kimiRoleEn, FleetFilterMode.ALL)
+        assertTrue("Expected Kimi when searching EN role '$kimiRoleEn'", kimiByRoleEn.any { it.id == "app_kimi" })
+
+        val kimiRoleFa = base.first { it.id == "app_kimi" }.defaultRole.titleFa
+        val kimiByRoleFa = filterInstalledAiApps(base, kimiRoleFa, FleetFilterMode.ALL)
+        assertTrue("Expected Kimi when searching FA role '$kimiRoleFa'", kimiByRoleFa.any { it.id == "app_kimi" })
+
         val qwenWhileActive = filterInstalledAiApps(base, "qwen", FleetFilterMode.ACTIVE_IN_COUNCIL)
         assertTrue(qwenWhileActive.isEmpty())
 

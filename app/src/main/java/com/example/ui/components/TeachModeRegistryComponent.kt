@@ -190,25 +190,33 @@ fun TeachModeRegistryComponent(
                     )
                 }
 
+                val isUnverified = !activeSignature.isUserCalibrated &&
+                    (activeSignature.confidencePercent < 80 ||
+                        activeSignature.lastVerifiedTimestamp.contains("Unverified", ignoreCase = true))
+                val badgeAccent = when {
+                    activeSignature.isUserCalibrated -> VoidemSuccess
+                    isUnverified -> VoidemWarning
+                    else -> VoidemPrimaryAccent
+                }
                 Surface(
+                    modifier = Modifier.testTag("teach_registry_status_badge"),
                     shape = RoundedCornerShape(10.dp),
-                    color = if (activeSignature.isUserCalibrated) {
-                        VoidemSuccess.copy(alpha = 0.16f)
-                    } else {
-                        VoidemPrimaryAccent.copy(alpha = 0.14f)
-                    },
-                    border = if (L.isDarkTheme) null else BorderStroke(
-                        0.5.dp,
-                        if (activeSignature.isUserCalibrated) VoidemSuccess.copy(alpha = 0.4f) else VoidemPrimaryAccent.copy(alpha = 0.4f)
-                    )
+                    color = badgeAccent.copy(alpha = 0.16f),
+                    border = if (L.isDarkTheme) null else BorderStroke(0.5.dp, badgeAccent.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = if (activeSignature.isUserCalibrated) {
-                            if (isPersian) "کالیبره • ${activeSignature.confidencePercent}٪" else "CALIBRATED • ${activeSignature.confidencePercent}%"
-                        } else {
-                            if (isPersian) "تاییدشده • ${activeSignature.confidencePercent}٪" else "VERIFIED • ${activeSignature.confidencePercent}%"
+                        text = when {
+                            activeSignature.isUserCalibrated -> {
+                                if (isPersian) "کالیبره • ${activeSignature.confidencePercent}٪" else "CALIBRATED • ${activeSignature.confidencePercent}%"
+                            }
+                            isUnverified -> {
+                                if (isPersian) "تأییدنشده • ${activeSignature.confidencePercent}٪" else "UNVERIFIED • ${activeSignature.confidencePercent}%"
+                            }
+                            else -> {
+                                if (isPersian) "تاییدشده • ${activeSignature.confidencePercent}٪" else "VERIFIED • ${activeSignature.confidencePercent}%"
+                            }
                         },
-                        color = if (activeSignature.isUserCalibrated) VoidemSuccess else VoidemPrimaryAccent,
+                        color = badgeAccent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = AppFontFamily,
@@ -280,9 +288,12 @@ fun TeachModeRegistryComponent(
                             fontFamily = AppFontFamily
                         )
                     }
+                    val isTimestampUnverified = !activeSignature.isUserCalibrated &&
+                        (activeSignature.confidencePercent < 80 ||
+                            activeSignature.lastVerifiedTimestamp.contains("Unverified", ignoreCase = true))
                     Text(
                         text = activeSignature.lastVerifiedTimestamp,
-                        color = VoidemSuccess,
+                        color = if (isTimestampUnverified) VoidemWarning else VoidemSuccess,
                         fontSize = 9.sp,
                         fontFamily = MonoFontFamily
                     )

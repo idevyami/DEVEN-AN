@@ -119,7 +119,10 @@ class DevenWave51ReactiveHealthAndRetryTest {
     fun unifiedAgentRuntime_snapshotHealthRevisionEmitsOnDirtyFailureAndRecovery() {
         val startRev = UnifiedAgentRuntime.snapshotHealthRevision.value
         val shouldFail = java.util.concurrent.atomic.AtomicBoolean(true)
+        var queuedRevSeen = -1L
         UnifiedAgentRuntime.attachSnapshotPersistenceSink(debounceMs = 0L) { _, _, onOutcome ->
+            onOutcome(SnapshotPersistOutcome(SnapshotPersistStatus.QUEUED))
+            queuedRevSeen = UnifiedAgentRuntime.snapshotHealthRevision.value
             if (shouldFail.get()) {
                 onOutcome(SnapshotPersistOutcome(SnapshotPersistStatus.FAILED, "Simulated disk error"))
             } else {
@@ -135,7 +138,8 @@ class DevenWave51ReactiveHealthAndRetryTest {
             )
         )
         val afterFailRev = UnifiedAgentRuntime.snapshotHealthRevision.value
-        assertTrue("snapshotHealthRevision must advance on failure", afterFailRev > startRev)
+        assertTrue("snapshotHealthRevision must advance on QUEUED", queuedRevSeen > startRev)
+        assertTrue("snapshotHealthRevision must advance on failure after QUEUED", afterFailRev > queuedRevSeen)
         assertEquals("Simulated disk error", UnifiedAgentRuntime.lastSnapshotError)
         assertTrue(UnifiedAgentRuntime.hasPendingSnapshot())
 

@@ -154,6 +154,10 @@ object DevenPersistenceManager {
         private set
 
     @Volatile
+    var lastSuccessfulFlushAtMs: Long = 0L
+        private set
+
+    @Volatile
     var lastNotebookLmWriteResult: PersistenceWriteResult? = null
         private set
 
@@ -382,8 +386,15 @@ object DevenPersistenceManager {
      */
     fun flushPendingWritesNow() {
         val keys = synchronized(queueLock) { pendingWriteActions.keys.toList() }
+        var allSucceeded = true
         keys.forEach { key ->
-            flushPendingWriteForKey(key)
+            if (!flushPendingWriteForKey(key)) {
+                allSucceeded = false
+            }
+        }
+        if (allSucceeded && lastWriteErrorByKey.isEmpty()) {
+            lastSuccessfulFlushAtMs = System.currentTimeMillis()
+            notifyHealthChanged()
         }
     }
 
@@ -422,9 +433,10 @@ object DevenPersistenceManager {
         return future
     }
 
-    private fun flushPendingWriteForKey(key: String) {
+    private fun flushPendingWriteForKey(key: String): Boolean {
         val jobToCancel = synchronized(queueLock) { pendingWriteJobs.remove(key) }
         jobToCancel?.cancel()
+        var succeeded = true
         synchronized(lockFor(key)) {
             val pending = synchronized(queueLock) {
                 val current = pendingWriteActions.remove(key)
@@ -441,6 +453,7 @@ object DevenPersistenceManager {
                         }
                     }
                     .onFailure { err ->
+                        succeeded = false
                         val msg = err.message ?: err.javaClass.simpleName
                         lastWriteErrorByKey[key] = msg
                         notifyHealthChanged()
@@ -450,6 +463,7 @@ object DevenPersistenceManager {
                     }
             }
         }
+        return succeeded
     }
 
     suspend fun <T> runOnIoDispatcher(block: () -> T): T = withContext(Dispatchers.IO) {
@@ -2186,6 +2200,7 @@ object DevenPersistenceManager {
         lastWriteErrorByKey.clear()
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
+        lastSuccessfulFlushAtMs = 0L
         notifyHealthChanged()
     }
 }

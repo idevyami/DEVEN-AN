@@ -502,14 +502,16 @@ fun StepBuilderModeSection(
                                             fontSize = 11.sp,
                                             fontFamily = MonoFontFamily
                                         )
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = if (isPersian) "حذف پارامتر" else "Remove Param",
-                                            tint = VoidemWarning,
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clickable { onRemoveParam(param.key) }
-                                        )
+                                        IconButton(
+                                            onClick = { onRemoveParam(param.key) }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = if (isPersian) "حذف پارامتر" else "Remove Param",
+                                                tint = VoidemWarning,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

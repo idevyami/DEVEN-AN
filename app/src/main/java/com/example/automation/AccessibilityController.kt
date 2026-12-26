@@ -1050,7 +1050,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.moonshot.kimichat:id/send_btn",
                 responseContainerSelector = "com.moonshot.kimichat:id/message_content",
                 generatingIndicatorText = "Thinking",
-                selectorConfidence = 92,
+                selectorConfidence = 45,
                 specialtySummaryFa = "تحلیل اسناد طولانی، پژوهش چندوجهی، تولید ارائه و نمونه‌سازی رابط کاربری • وب: kimi.com (بین‌المللی: kimi.ai)",
                 specialtySummaryEn = "Long-context analysis, multimodal research, slides & UI prototyping • Web: kimi.com (intl: kimi.ai)"
             )

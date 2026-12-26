@@ -441,7 +441,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Thinking", "Generating", "Stop"),
             completionReadyIndicators = listOf("Copy", "Share", "Regenerate"),
             stabilityWindowMs = 2000L,
-            confidencePercent = 92
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         )
     )
 

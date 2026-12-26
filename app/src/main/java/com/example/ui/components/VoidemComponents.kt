@@ -398,7 +398,7 @@ fun VoidemScreenGuideBanner(
         Spacer(modifier = Modifier.width(12.dp))
         Surface(
             modifier = Modifier
-                .heightIn(min = 36.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable { L.isAdvancedProMode = !L.isAdvancedProMode },
             shape = RoundedCornerShape(12.dp),

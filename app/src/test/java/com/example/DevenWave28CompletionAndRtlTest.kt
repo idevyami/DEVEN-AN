@@ -127,9 +127,16 @@ class DevenWave28CompletionAndRtlTest {
     @Test
     fun lifecycleAndAccessibilityWiring_arePresentAndSafe() {
         val mainActivity = File("src/main/java/com/example/MainActivity.kt").readText()
-        assertTrue(mainActivity.contains("DevenPersistenceManager.flushPendingWritesNow()"))
+        assertTrue(mainActivity.contains("DevenPersistenceManager.flushOnLifecycleStopAsync("))
+        assertTrue(mainActivity.contains("com.example.core.UnifiedAgentRuntime.flushSnapshot()"))
         assertTrue(mainActivity.contains("if (!isChangingConfigurations)"))
         assertTrue(mainActivity.contains("activeViewModel?.onAppBackgrounded()"))
+
+        val persistenceMgr = File("src/main/java/com/example/data/DevenPersistenceManager.kt").readText()
+        val flushFnStart = persistenceMgr.indexOf("fun flushOnLifecycleStopAsync(")
+        assertTrue("Expected flushOnLifecycleStopAsync in DevenPersistenceManager.kt", flushFnStart >= 0)
+        val flushFnBody = persistenceMgr.substring(flushFnStart, (flushFnStart + 900).coerceAtMost(persistenceMgr.length))
+        assertTrue("flushOnLifecycleStopAsync must delegate to flushPendingWritesNow()", flushFnBody.contains("flushPendingWritesNow()"))
 
         val mainVm = File("src/main/java/com/example/viewmodel/MainViewModel.kt").readText()
         assertTrue(mainVm.contains("fun onAppBackgrounded()"))

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -766,6 +767,7 @@ internal fun SemanticMemoryAndOsKernelTab(
                             items(quickCommands, key = { it }) { qCmd ->
                                 Surface(
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             terminalCmdInput = qCmd
@@ -775,13 +777,17 @@ internal fun SemanticMemoryAndOsKernelTab(
                                     color = VoidemPrimaryAccent.copy(alpha = 0.14f),
                                     border = BorderStroke(1.dp, VoidemPrimaryAccent.copy(alpha = 0.45f))
                                 ) {
-                                    Text(
-                                        text = "$ ${qCmd.take(32)}",
-                                        color = VoidemPrimaryAccent,
-                                        fontSize = 9.sp,
-                                        fontFamily = MonoFontFamily,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "$ ${qCmd.take(32)}",
+                                            color = VoidemPrimaryAccent,
+                                            fontSize = 9.sp,
+                                            fontFamily = MonoFontFamily
+                                        )
+                                    }
                                 }
                             }
                         }

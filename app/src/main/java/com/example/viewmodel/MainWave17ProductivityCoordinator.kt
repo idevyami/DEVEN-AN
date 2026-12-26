@@ -382,7 +382,8 @@ $taskChecklistBlock
             hasPendingSnapshot = com.example.core.UnifiedAgentRuntime.hasPendingSnapshot(),
             lastSnapshotError = com.example.core.UnifiedAgentRuntime.lastSnapshotError?.trim()?.takeIf { it.isNotEmpty() },
             vaultWriteWarning = vaultWarning,
-            notebookLmWriteWarning = notebookWarning
+            notebookLmWriteWarning = notebookWarning,
+            lastSuccessfulFlushAtMs = DevenPersistenceManager.lastSuccessfulFlushAtMs
         )
     }
 

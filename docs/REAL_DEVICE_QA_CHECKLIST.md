@@ -34,11 +34,15 @@ Run this checklist on physical devices before shipping a signed release build. R
 - [ ] Tap the one-tap **Calibrate Kimi selectors in Teach Mode** button and confirm Teach Mode opens with Kimi preselected (`com.moonshot.kimichat`)
 - [ ] Verify all chips, toggle pills, and action buttons in Council, Fleet, and Teach Mode feel comfortable to tap (`>= 48dp`)
 - [ ] Run a Council deliberation; confirm messages persist across app restart and error states show actionable banners
-- [ ] Inspect MCP local tools; confirm disallowed paths/traversal attempts are rejected cleanly without crashes
+- [ ] Inspect MCP local tools via `UnifiedMcpGateway`; confirm disallowed paths/traversal attempts are rejected cleanly without crashes
 - [ ] Run a quick offline check (airplane mode) to verify graceful error messages instead of hangs or blank screens
 
-## 6. Automated Verification Companion
+## 6. Security & Release Signing Readiness
+- [ ] Confirm Firebase **App Check** is enforced/configured for the release build without leaking secrets in source control
+- [ ] Sign and install the release artifact using a **Private Release Keystore** (never the debug keystore) and confirm clean upgrade over an existing build
+
+## 7. Automated Verification Companion
 Before tagging a release, ensure GitHub Actions `.github/workflows/android-ci.yml` passes:
-- `Compile & Robolectric Regression Suites` (debug + `androidTest` compile, Waves 35–52, architecture & release-readiness UI tests)
+- `Compile & Robolectric Regression Suites` (debug + `androidTest` compile, Waves 35–53, architecture & release-readiness UI tests)
 - `Earlier Wave Regression Suites` (Phase 3, Waves 17 & 20–34)
 - `Instrumented Filesystem Tests` on API 24 and API 34 (`DevenFilesystemDurabilityInstrumentedTest`, runs on pushes to `main` too)

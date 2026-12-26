@@ -151,7 +151,8 @@ data class PersistenceHealthSnapshot(
     val hasPendingSnapshot: Boolean = false,
     val lastSnapshotError: String? = null,
     val vaultWriteWarning: String? = null,
-    val notebookLmWriteWarning: String? = null
+    val notebookLmWriteWarning: String? = null,
+    val lastSuccessfulFlushAtMs: Long = 0L
 ) {
     val hasAnyIssue: Boolean
         get() = failedKeys.isNotEmpty() ||

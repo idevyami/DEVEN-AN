@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -38,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -262,6 +265,36 @@ internal fun CouncilFleetTab(
                             )
                         }
                     )
+                }
+                if (searchQuery.isNotBlank() || filterMode != FleetFilterMode.ALL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                searchQuery = ""
+                                filterMode = FleetFilterMode.ALL
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("fleet_reset_filters_inline_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = if (isPersian) "پاک کردن همه فیلترها" else "Reset all filters",
+                                tint = VoidemNeonCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isPersian) "بازنشانی فیلترها" else "Reset Fleet Filters",
+                                color = VoidemNeonCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -540,11 +573,53 @@ internal fun InstalledAiAppCard(
                 fontSize = 11.sp
             )
 
+            val selectorSignature = remember(app.id, app.selectorConfidence) {
+                TeachModeRegistry.getSignatureForApp(app)
+            }
+            val isUnverifiedEstimate = !selectorSignature.isUserCalibrated &&
+                (selectorSignature.confidencePercent < 80 ||
+                    app.selectorConfidence < 80 ||
+                    selectorSignature.lastVerifiedTimestamp.contains("Unverified", ignoreCase = true))
+
+            if (isUnverifiedEstimate) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    modifier = Modifier
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("unverified_selector_badge_${app.id}"),
+                    shape = RoundedCornerShape(8.dp),
+                    color = VoidemWarning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, VoidemWarning.copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = if (isPersian) "سلکتور تأییدنشده" else "Unverified selector",
+                            tint = VoidemWarning,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (isPersian) {
+                                "تأییدنشده • اطمینان ${selectorSignature.confidencePercent}٪ (نیازمند Teach Mode روی گوشی واقعی)"
+                            } else {
+                                "UNVERIFIED • ${selectorSignature.confidencePercent}% conf (calibrate on device)"
+                            },
+                            color = VoidemWarning,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MonoFontFamily
+                        )
+                    }
+                }
+            }
+
             if (app.id == "app_kimi") {
                 val useIntlDomain = app.webFallbackUrl.contains("kimi.ai", ignoreCase = true)
-                val kimiCalibrated = remember(app.id, app.selectorConfidence) {
-                    TeachModeRegistry.getSignatureForApp(app).isUserCalibrated
-                }
+                val kimiCalibrated = selectorSignature.isUserCalibrated
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -639,7 +714,7 @@ internal fun InstalledAiAppCard(
                 ) {
                     Text(
                         text = "Input: ${app.inputFieldSelector.substringAfterLast("/")} • Conf: ${app.selectorConfidence}%",
-                        color = VoidemMutedText,
+                        color = if (app.selectorConfidence < 80) VoidemWarning else VoidemMutedText,
                         fontSize = 9.sp,
                         fontFamily = MonoFontFamily
                     )
