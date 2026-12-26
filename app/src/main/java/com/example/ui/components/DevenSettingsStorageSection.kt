@@ -45,6 +45,7 @@ import com.example.BuildConfig
 import com.example.automation.AccessibilityController
 import com.example.automation.TeachModeRegistry
 import com.example.data.DevenPersistenceManager
+import com.example.models.FlushTimestampStatus
 import com.example.models.LocalStorageStats
 import com.example.models.PersistenceHealthSnapshot
 import com.example.ui.theme.AppFontFamily
@@ -99,7 +100,7 @@ internal fun buildDevenDiagnosticsText(
         appendLine("locale=${if (isPersian) "fa-IR (RTL)" else "en-US (LTR)"} theme=${if (isDarkTheme) "dark" else "light"} proMode=$isProMode")
         appendLine("pendingIo=${storageStats.pendingWritesCount} pendingDebounced=${persistenceHealth.pendingDebouncedWritesCount} pendingSnapshot=${persistenceHealth.hasPendingSnapshot}")
         appendLine("failedKeys=${persistenceHealth.failedKeys.size} failedKeyNames=$sanitizedFailedKeys hasAnyIssue=${persistenceHealth.hasAnyIssue}")
-        appendLine("lastFlushAtMs=${persistenceHealth.lastSuccessfulFlushAtMs} lastSnapshotPersistAtMs=${persistenceHealth.lastSuccessfulSnapshotPersistAtMs}")
+        appendLine("lastFlushAtMs=${persistenceHealth.lastSuccessfulFlushAtMs} lastFlushStatus=${persistenceHealth.lastFlushTimestampStatus.diagnosticToken} lastSnapshotPersistAtMs=${persistenceHealth.lastSuccessfulSnapshotPersistAtMs}")
         appendLine("kimiDomain=$kimiDomain calibratedSelectors=$calibratedCount/${builtInApps.size}")
     }.trim()
 }
@@ -218,6 +219,41 @@ internal fun DevenSettingsStorageSection(
                 fontFamily = MonoFontFamily,
                 modifier = Modifier.testTag("settings_last_flush_text")
             )
+
+            if (persistenceHealth.lastFlushTimestampStatus.isAbortedOrFailed) {
+                val abortedLabel = when (persistenceHealth.lastFlushTimestampStatus) {
+                    FlushTimestampStatus.ABORTED_CONCURRENT_WRITE -> if (isPersian) {
+                        "ثبت زمان آخرین ذخیره لغو شد (نوشتن جدید پیش از تأیید وارد صف شد)"
+                    } else {
+                        "Latest flush timestamp aborted (new write queued before commit)"
+                    }
+                    FlushTimestampStatus.ROLLED_BACK_CONCURRENT_WRITE -> if (isPersian) {
+                        "زمان آخرین ذخیره برگردانده شد (نوشتن جدید حین ثبت وارد صف شد)"
+                    } else {
+                        "Latest flush timestamp rolled back (new write arrived during commit)"
+                    }
+                    FlushTimestampStatus.COMMIT_FAILED -> if (isPersian) {
+                        "ثبت زمان آخرین ذخیره ناموفق بود (زمان تأییدشده قبلی حفظ شد)"
+                    } else {
+                        "Latest flush timestamp commit failed (previous confirmed time kept)"
+                    }
+                    else -> ""
+                }
+                if (abortedLabel.isNotEmpty()) {
+                    val statusTint = if (persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.COMMIT_FAILED) {
+                        VoidemDanger
+                    } else {
+                        VoidemWarning
+                    }
+                    Text(
+                        text = abortedLabel,
+                        color = statusTint,
+                        fontSize = 10.sp,
+                        fontFamily = AppFontFamily,
+                        modifier = Modifier.testTag("settings_flush_aborted_status_text")
+                    )
+                }
+            }
 
             val snapshotTimestampLabel = remember(persistenceHealth.lastSuccessfulSnapshotPersistAtMs, isPersian) {
                 if (persistenceHealth.lastSuccessfulSnapshotPersistAtMs <= 0L) {

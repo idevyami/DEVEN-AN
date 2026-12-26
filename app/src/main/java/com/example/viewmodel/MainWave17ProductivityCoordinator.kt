@@ -391,7 +391,9 @@ $taskChecklistBlock
                 com.example.core.UnifiedAgentRuntime.lastSuccessfulSnapshotPersistAtMs,
                 DevenPersistenceManager.loadLastSuccessfulSnapshotPersistAtMs()
             ),
-            pendingDebouncedWritesCount = DevenPersistenceManager.pendingWriteCount()
+            pendingDebouncedWritesCount = DevenPersistenceManager.pendingWriteCount(),
+            lastFlushTimestampStatus = DevenPersistenceManager.lastFlushTimestampStatus,
+            lastFlushAttemptAtMs = DevenPersistenceManager.lastFlushAttemptAtMs
         )
     }
 

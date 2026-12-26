@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,6 +88,13 @@ import com.example.ui.theme.VoidemSuccess
 import com.example.ui.theme.VoidemSurfaceElevated
 import com.example.ui.theme.VoidemWarning
 
+private enum class TeachModeStatusFilter {
+    ALL,
+    IMPORTED,
+    UNCALIBRATED,
+    CALIBRATED
+}
+
 @Composable
 fun TeachModeRegistryComponent(
     installedApps: List<InstalledAiAppProfile>,
@@ -101,7 +109,9 @@ fun TeachModeRegistryComponent(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     var showImportDialog by remember { mutableStateOf(false) }
+    var showConfirmOnDeviceDialog by remember { mutableStateOf(false) }
     var showResetAllConfirm by remember { mutableStateOf(false) }
+    var activeStatusFilter by remember { mutableStateOf(TeachModeStatusFilter.ALL) }
 
     val selectedProfile = installedApps.firstOrNull { it.id == selectedAppId }
         ?: installedApps.firstOrNull()
@@ -109,6 +119,29 @@ fun TeachModeRegistryComponent(
 
     val activeSignature = remember(selectedProfile) {
         TeachModeRegistry.getSignatureForApp(selectedProfile)
+    }
+
+    val signaturesByAppId = remember(installedApps, activeSignature) {
+        installedApps.associate { app ->
+            app.id to TeachModeRegistry.getSignatureForApp(app)
+        }
+    }
+    val importedCount = signaturesByAppId.values.count { TeachModeRegistry.isImportedUnverifiedSignature(it) }
+    val uncalibratedCount = signaturesByAppId.values.count { !it.isUserCalibrated }
+    val calibratedCount = signaturesByAppId.values.count { it.isUserCalibrated }
+    val filteredApps = remember(installedApps, signaturesByAppId, activeStatusFilter) {
+        when (activeStatusFilter) {
+            TeachModeStatusFilter.ALL -> installedApps
+            TeachModeStatusFilter.IMPORTED -> installedApps.filter { app ->
+                signaturesByAppId[app.id]?.let { TeachModeRegistry.isImportedUnverifiedSignature(it) } == true
+            }
+            TeachModeStatusFilter.UNCALIBRATED -> installedApps.filter { app ->
+                signaturesByAppId[app.id]?.isUserCalibrated == false
+            }
+            TeachModeStatusFilter.CALIBRATED -> installedApps.filter { app ->
+                signaturesByAppId[app.id]?.isUserCalibrated == true
+            }
+        }
     }
 
     var activeWizardStepIdx by remember { mutableIntStateOf(0) }
@@ -235,29 +268,123 @@ fun TeachModeRegistryComponent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 1. Target AI App Selector Row
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(installedApps, key = { it.id }) { app ->
-                    val isSelected = app.id == selectedProfile.id
+            // 0. Status filter row (All / Imported / Uncalibrated / Calibrated)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "filter_all") {
                     FilterChip(
-                        selected = isSelected,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectApp(app.id)
-                        },
+                        selected = activeStatusFilter == TeachModeStatusFilter.ALL,
+                        onClick = { activeStatusFilter = TeachModeStatusFilter.ALL },
                         label = {
                             Text(
-                                text = "${app.name} (${app.selectorConfidence}%)",
-                                fontSize = 11.sp,
+                                text = if (isPersian) "همه (${installedApps.size})" else "All (${installedApps.size})",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_filter_all")
+                    )
+                }
+                item(key = "filter_imported") {
+                    FilterChip(
+                        selected = activeStatusFilter == TeachModeStatusFilter.IMPORTED,
+                        onClick = { activeStatusFilter = TeachModeStatusFilter.IMPORTED },
+                        label = {
+                            Text(
+                                text = if (isPersian) "واردشده ($importedCount)" else "Imported ($importedCount)",
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VoidemSecondaryAccent.copy(alpha = 0.26f),
-                            selectedLabelColor = VoidemPrimaryText
+                            selectedContainerColor = VoidemWarning.copy(alpha = 0.22f),
+                            selectedLabelColor = VoidemWarning
                         ),
-                        modifier = Modifier.testTag("teach_registry_app_${app.id}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_filter_imported")
                     )
+                }
+                item(key = "filter_uncalibrated") {
+                    FilterChip(
+                        selected = activeStatusFilter == TeachModeStatusFilter.UNCALIBRATED,
+                        onClick = { activeStatusFilter = TeachModeStatusFilter.UNCALIBRATED },
+                        label = {
+                            Text(
+                                text = if (isPersian) "تأییدنشده ($uncalibratedCount)" else "Uncalibrated ($uncalibratedCount)",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_filter_uncalibrated")
+                    )
+                }
+                item(key = "filter_calibrated") {
+                    FilterChip(
+                        selected = activeStatusFilter == TeachModeStatusFilter.CALIBRATED,
+                        onClick = { activeStatusFilter = TeachModeStatusFilter.CALIBRATED },
+                        label = {
+                            Text(
+                                text = if (isPersian) "کالیبره ($calibratedCount)" else "Calibrated ($calibratedCount)",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = VoidemSuccess.copy(alpha = 0.22f),
+                            selectedLabelColor = VoidemSuccess
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_filter_calibrated")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 1. Target AI App Selector Row
+            if (filteredApps.isEmpty()) {
+                Text(
+                    text = if (isPersian) {
+                        "هیچ اپلیکیشنی با این فیلتر یافت نشد."
+                    } else {
+                        "No apps match the selected calibration filter."
+                    },
+                    color = VoidemSecondaryText,
+                    fontSize = 11.sp,
+                    fontFamily = AppFontFamily,
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .testTag("teach_filter_empty_text")
+                )
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filteredApps, key = { it.id }) { app ->
+                        val isSelected = app.id == selectedProfile.id
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectApp(app.id)
+                            },
+                            label = {
+                                Text(
+                                    text = "${app.name} (${app.selectorConfidence}%)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VoidemSecondaryAccent.copy(alpha = 0.26f),
+                                selectedLabelColor = VoidemPrimaryText
+                            ),
+                            modifier = Modifier.testTag("teach_registry_app_${app.id}")
+                        )
+                    }
                 }
             }
 
@@ -874,6 +1001,80 @@ fun TeachModeRegistryComponent(
                     )
                 }
 
+                if (!activeSignature.isUserCalibrated) {
+                    val isImported = TeachModeRegistry.isImportedUnverifiedSignature(activeSignature)
+                    val confirmAccent = if (isImported) VoidemSuccess else VoidemNeonCyan
+                    OutlinedButton(
+                        onClick = { showConfirmOnDeviceDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_confirm_on_device_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, confirmAccent.copy(alpha = if (L.isDarkTheme) 0.7f else 1f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = if (isPersian) "تأیید روی دستگاه" else "Confirm on device",
+                            tint = confirmAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isPersian) "تأیید روی دستگاه" else "Confirm On Device",
+                            color = confirmAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = AppFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val bundleJson = TeachModeRegistry.exportAllSignaturesAsJsonBundle(installedApps)
+                        clipboard.setText(AnnotatedString(bundleJson))
+                        onNotify(
+                            if (isPersian) {
+                                "نسخه پشتیبان JSON همه ${installedApps.size} اپلیکیشن کپی شد."
+                            } else {
+                                "Copied JSON backup bundle for all ${installedApps.size} apps."
+                            }
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("teach_export_all_json_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (L.isDarkTheme) BorderStroke(0.5.dp, VoidemNeonCyan.copy(alpha = 0.5f)) else BorderStroke(1.dp, VoidemNeonCyan)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = if (isPersian) "خروجی JSON همه برنامه‌ها" else "Export all JSON",
+                        tint = VoidemNeonCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isPersian) "خروجی JSON همه" else "Export All JSON",
+                        color = VoidemNeonCyan,
+                        fontSize = 11.sp,
+                        fontFamily = AppFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 OutlinedButton(
                     onClick = { showResetAllConfirm = true },
                     modifier = Modifier
@@ -903,10 +1104,30 @@ fun TeachModeRegistryComponent(
         }
     }
 
+    if (showConfirmOnDeviceDialog) {
+        TeachModeConfirmOnDeviceDialog(
+            signature = activeSignature,
+            isPersian = isPersian,
+            onConfirmCalibrated = { confirmed ->
+                showConfirmOnDeviceDialog = false
+                onCommitSignature(confirmed)
+                onNotify(
+                    if (isPersian) {
+                        "امضای «${confirmed.appName}» روی این دستگاه تأیید و کالیبره شد (۹۶٪)."
+                    } else {
+                        "Confirmed ${confirmed.appName} selectors on this device (CALIBRATED • 96%)."
+                    }
+                )
+            },
+            onDismiss = { showConfirmOnDeviceDialog = false }
+        )
+    }
+
     if (showImportDialog) {
         TeachModeImportJsonDialog(
             selectedAppId = selectedProfile.id,
             selectedAppName = selectedProfile.name,
+            selectedPackageName = selectedProfile.packageName,
             isPersian = isPersian,
             onImportValidatedSignature = { imported ->
                 onCommitSignature(imported)

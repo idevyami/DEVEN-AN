@@ -158,6 +158,15 @@ object DevenPersistenceManager {
         private set
 
     @Volatile
+    var lastFlushTimestampStatus: com.example.models.FlushTimestampStatus =
+        com.example.models.FlushTimestampStatus.NONE
+        private set
+
+    @Volatile
+    var lastFlushAttemptAtMs: Long = 0L
+        private set
+
+    @Volatile
     var lastNotebookLmWriteResult: PersistenceWriteResult? = null
         private set
 
@@ -272,6 +281,12 @@ object DevenPersistenceManager {
     @Volatile
     internal var beforeFlushTimestampDecisionForTest: (() -> Unit)? = null
 
+    @Volatile
+    internal var beforeFlushTimestampPersistForTest: (() -> Unit)? = null
+
+    @Volatile
+    internal var afterFlushTimestampCommitForTest: (() -> Unit)? = null
+
     private fun lockFor(key: String): Any = writeLocks.computeIfAbsent(key) { Any() }
     private fun generationFor(key: String): AtomicLong = pendingWriteGenerations.computeIfAbsent(key) { AtomicLong(0L) }
 
@@ -282,10 +297,15 @@ object DevenPersistenceManager {
         val attemptedCount: Int,
         val succeededCount: Int,
         val failedCount: Int,
-        val remainingPendingCount: Int
+        val remainingPendingCount: Int,
+        val timestampPersisted: Boolean = false
     ) {
         val isNoOp: Boolean get() = attemptedCount == 0
-        val isFullSuccess: Boolean get() = attemptedCount > 0 && failedCount == 0 && remainingPendingCount == 0
+        val isFullSuccess: Boolean
+            get() = attemptedCount > 0 &&
+                failedCount == 0 &&
+                remainingPendingCount == 0 &&
+                timestampPersisted
         val isPartialFailure: Boolean get() = succeededCount > 0 && failedCount > 0
     }
 
@@ -437,40 +457,116 @@ object DevenPersistenceManager {
                 }
             }
         }
-        beforeFlushTimestampDecisionForTest?.invoke()
-        val remaining: Int
-        var stampedAtMs: Long? = null
-        var capturedSeq = 0L
-        synchronized(queueLock) {
-            remaining = pendingWriteActions.size
-            if (attempted > 0 && failed == 0 && remaining == 0 && lastWriteErrorByKey.isEmpty()) {
-                val nowMs = System.currentTimeMillis()
-                val nextTimestamp = maxOf(lastSuccessfulFlushAtMs, nowMs)
-                lastSuccessfulFlushAtMs = nextTimestamp
-                stampedAtMs = nextTimestamp
-                capturedSeq = queueMutationSequence
+        var remaining = 0
+        var didPersistTimestamp = false
+        var shouldNotify = false
+        // Lock ordering invariant: flushTimestampPersistLock (outer) -> queueLock (inner).
+        synchronized(flushTimestampPersistLock) {
+            beforeFlushTimestampDecisionForTest?.invoke()
+            var candidateTimestamp: Long? = null
+            var capturedSeq = 0L
+            synchronized(queueLock) {
+                remaining = pendingWriteActions.size
+                if (attempted > 0 && failed == 0 && remaining == 0 && lastWriteErrorByKey.isEmpty()) {
+                    candidateTimestamp = maxOf(lastSuccessfulFlushAtMs, System.currentTimeMillis())
+                    capturedSeq = queueMutationSequence
+                }
+            }
+            val targetTimestamp = candidateTimestamp
+            if (targetTimestamp != null) {
+                beforeFlushTimestampPersistForTest?.invoke()
+                val stillCleanBeforeCommit = synchronized(queueLock) {
+                    val clean = queueMutationSequence == capturedSeq &&
+                        pendingWriteActions.isEmpty() &&
+                        lastWriteErrorByKey.isEmpty()
+                    remaining = pendingWriteActions.size
+                    clean
+                }
+                if (stillCleanBeforeCommit) {
+                    val ctx = appContext()
+                    if (ctx != null) {
+                        val prefs = runCatching {
+                            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                        }.getOrNull()
+                        if (prefs != null) {
+                            val previousPersistedMs = runCatching {
+                                prefs.getLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, 0L)
+                            }.getOrDefault(0L)
+                            val persistedTarget = maxOf(previousPersistedMs, targetTimestamp)
+                            val committed = runCatching {
+                                prefs.edit()
+                                    .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, persistedTarget)
+                                    .commit()
+                            }.getOrDefault(false)
+                            afterFlushTimestampCommitForTest?.invoke()
+                            if (committed) {
+                                val stillCleanAfterCommit = synchronized(queueLock) {
+                                    val clean = queueMutationSequence == capturedSeq &&
+                                        pendingWriteActions.isEmpty() &&
+                                        lastWriteErrorByKey.isEmpty()
+                                    if (clean) {
+                                        lastSuccessfulFlushAtMs = maxOf(lastSuccessfulFlushAtMs, persistedTarget)
+                                        remaining = 0
+                                    } else {
+                                        remaining = pendingWriteActions.size
+                                    }
+                                    clean
+                                }
+                                if (stillCleanAfterCommit) {
+                                    lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.CONFIRMED
+                                    lastFlushAttemptAtMs = persistedTarget
+                                    didPersistTimestamp = true
+                                    shouldNotify = true
+                                } else {
+                                    lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ROLLED_BACK_CONCURRENT_WRITE
+                                    lastFlushAttemptAtMs = targetTimestamp
+                                    shouldNotify = true
+                                    runCatching {
+                                        val rollbackEditor = prefs.edit()
+                                        if (previousPersistedMs <= 0L) {
+                                            rollbackEditor.remove(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS)
+                                        } else {
+                                            rollbackEditor.putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, previousPersistedMs)
+                                        }
+                                        rollbackEditor.commit()
+                                    }.onFailure { err ->
+                                        Log.w(TAG, "Failed to roll back flush timestamp after concurrent write", err)
+                                    }
+                                }
+                            } else {
+                                synchronized(queueLock) {
+                                    remaining = pendingWriteActions.size
+                                }
+                                lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
+                                lastFlushAttemptAtMs = targetTimestamp
+                                shouldNotify = true
+                            }
+                        } else {
+                            lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
+                            lastFlushAttemptAtMs = targetTimestamp
+                            shouldNotify = true
+                        }
+                    } else {
+                        lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
+                        lastFlushAttemptAtMs = targetTimestamp
+                        shouldNotify = true
+                    }
+                } else {
+                    lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ABORTED_CONCURRENT_WRITE
+                    lastFlushAttemptAtMs = targetTimestamp
+                    shouldNotify = true
+                }
             }
         }
-        val finalizedTimestamp = stampedAtMs
-        if (finalizedTimestamp != null) {
-            synchronized(flushTimestampPersistLock) {
-                val stillClean = synchronized(queueLock) {
-                    queueMutationSequence == capturedSeq &&
-                        pendingWriteActions.isEmpty() &&
-                        lastWriteErrorByKey.isEmpty() &&
-                        lastSuccessfulFlushAtMs == finalizedTimestamp
-                }
-                if (stillClean) {
-                    saveLastSuccessfulFlushAtMs(finalizedTimestamp)
-                }
-            }
+        if (shouldNotify) {
             notifyHealthChanged()
         }
         return FlushWriteOutcome(
             attemptedCount = attempted,
             succeededCount = succeeded,
             failedCount = failed,
-            remainingPendingCount = remaining
+            remainingPendingCount = remaining,
+            timestampPersisted = didPersistTimestamp
         )
     }
 
@@ -2324,10 +2420,14 @@ object DevenPersistenceManager {
             inFlightRuntimeSnapshotVersion = 0L
         }
         beforeFlushTimestampDecisionForTest = null
+        beforeFlushTimestampPersistForTest = null
+        afterFlushTimestampCommitForTest = null
         synchronized(queueLock) {
             queueMutationSequence = 0L
             lastWriteErrorByKey.clear()
             lastSuccessfulFlushAtMs = 0L
+            lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.NONE
+            lastFlushAttemptAtMs = 0L
         }
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null

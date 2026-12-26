@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Warning
@@ -52,6 +53,7 @@ import com.example.ui.theme.VoidemOnAccent
 import com.example.ui.theme.VoidemPrimaryAccent
 import com.example.ui.theme.VoidemPrimaryText
 import com.example.ui.theme.VoidemSecondaryText
+import com.example.ui.theme.VoidemSuccess
 import com.example.ui.theme.VoidemSurface
 import com.example.ui.theme.VoidemSurfaceElevated
 import com.example.ui.theme.VoidemWarning
@@ -62,7 +64,8 @@ internal fun TeachModeImportJsonDialog(
     selectedAppName: String,
     isPersian: Boolean,
     onImportValidatedSignature: (TeachModeAppSignature) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    selectedPackageName: String = ""
 ) {
     var rawJson by remember { mutableStateOf("") }
     var parseResult by remember { mutableStateOf<Result<TeachModeAppSignature>?>(null) }
@@ -163,7 +166,8 @@ internal fun TeachModeImportJsonDialog(
                     onClick = {
                         parseResult = TeachModeRegistry.parseAndValidateSignatureJson(
                             rawJson = rawJson,
-                            expectedAppId = selectedAppId
+                            expectedAppId = selectedAppId,
+                            expectedPackageName = selectedPackageName.takeIf { it.isNotBlank() }
                         )
                     },
                     modifier = Modifier
@@ -234,6 +238,31 @@ internal fun TeachModeImportJsonDialog(
                                     color = VoidemWarning,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.testTag("teach_import_package_match_row")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = if (isPersian) "تطابق نام بسته تأیید شد" else "Package name matched",
+                                    tint = VoidemSuccess,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (isPersian) {
+                                        "بسته مطابق با برنامه انتخاب‌شده: ${validSignature.packageName}"
+                                    } else {
+                                        "Package matched: ${validSignature.packageName}"
+                                    },
+                                    color = VoidemSuccess,
+                                    fontSize = 10.sp,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(

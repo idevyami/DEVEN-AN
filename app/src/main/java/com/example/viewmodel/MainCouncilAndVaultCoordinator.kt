@@ -711,8 +711,25 @@ internal class MainCouncilAndVaultCoordinator(
 
     fun resetAllTeachModeRegistrySignatures() {
         val cleared = TeachModeRegistry.resetAllSignaturesToDefault()
-        val defaultApps = AccessibilityController.createDefaultInstalledAiApps().associateBy { it.id }
         val now = timeFormat.format(Date())
+        if (cleared < 0) {
+            _uiState.update { state ->
+                state.copy(
+                    accessibilityTelemetry = state.accessibilityTelemetry.copy(
+                        automationLogs = listOf(
+                            "[$now] TeachModeRegistry failed to persist reset-all calibrations"
+                        ) + state.accessibilityTelemetry.automationLogs.take(14)
+                    ),
+                    lastStatusBanner = if (state.isPersian) {
+                        "بازنشانی کالیبراسیون‌های Teach Mode روی حافظه ثبت نشد."
+                    } else {
+                        "Failed to persist reset-all Teach Mode calibrations."
+                    }
+                )
+            }
+            return
+        }
+        val defaultApps = AccessibilityController.createDefaultInstalledAiApps().associateBy { it.id }
         _uiState.update { state ->
             val updatedApps = state.installedAiApps.map { app ->
                 defaultApps[app.id] ?: app

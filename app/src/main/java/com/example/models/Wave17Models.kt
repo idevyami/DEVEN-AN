@@ -140,6 +140,19 @@ data class LocalStorageStats(
     val cacheSizeKb: Int
 )
 
+enum class FlushTimestampStatus(val diagnosticToken: String) {
+    NONE("not_flushed"),
+    CONFIRMED("confirmed"),
+    ABORTED_CONCURRENT_WRITE("aborted_pre_commit"),
+    ROLLED_BACK_CONCURRENT_WRITE("rolled_back_concurrent_write"),
+    COMMIT_FAILED("commit_failed");
+
+    val isAbortedOrFailed: Boolean
+        get() = this == ABORTED_CONCURRENT_WRITE ||
+            this == ROLLED_BACK_CONCURRENT_WRITE ||
+            this == COMMIT_FAILED
+}
+
 /**
  * Live local durability health summary surfaced inside Settings so users see
  * pending snapshots, failed preference commits, or partial Vault/NotebookLM writes.
@@ -154,7 +167,9 @@ data class PersistenceHealthSnapshot(
     val notebookLmWriteWarning: String? = null,
     val lastSuccessfulFlushAtMs: Long = 0L,
     val lastSuccessfulSnapshotPersistAtMs: Long = 0L,
-    val pendingDebouncedWritesCount: Int = 0
+    val pendingDebouncedWritesCount: Int = 0,
+    val lastFlushTimestampStatus: FlushTimestampStatus = FlushTimestampStatus.NONE,
+    val lastFlushAttemptAtMs: Long = 0L
 ) {
     val hasAnyIssue: Boolean
         get() = failedKeys.isNotEmpty() ||

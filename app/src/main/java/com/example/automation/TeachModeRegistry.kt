@@ -583,18 +583,26 @@ object TeachModeRegistry {
         }
     }
 
+    @Volatile
+    internal var resetAllCommitOverrideForTest: (() -> Boolean)? = null
+
     fun resetAllSignaturesToDefault(): Int {
-        val ctx = appContext() ?: return 0
+        val ctx = appContext() ?: return -1
         return try {
             val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val keys = prefs.all.keys.filter { it.startsWith(KEY_PREFIX) }
             val editor = prefs.edit()
             keys.forEach { editor.remove(it) }
-            editor.commit()
-            keys.size
+            val committed = resetAllCommitOverrideForTest?.invoke() ?: editor.commit()
+            if (committed) {
+                keys.size
+            } else {
+                Log.w("TeachModeRegistry", "SharedPreferences commit returned false while resetting all signatures")
+                -1
+            }
         } catch (e: Exception) {
             Log.w("TeachModeRegistry", "Failed to reset all signatures", e)
-            0
+            -1
         }
     }
 
@@ -608,7 +616,8 @@ object TeachModeRegistry {
      */
     fun parseAndValidateSignatureJson(
         rawJson: String,
-        expectedAppId: String? = null
+        expectedAppId: String? = null,
+        expectedPackageName: String? = null
     ): Result<TeachModeAppSignature> {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) {
@@ -630,6 +639,15 @@ object TeachModeRegistry {
             if (!expectedAppId.isNullOrBlank() && appId != expectedAppId) {
                 return Result.failure(
                     IllegalArgumentException("appId mismatch: JSON is for '$appId', selected app is '$expectedAppId'.")
+                )
+            }
+            val requiredPackage = expectedPackageName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: builtInSignatures[appId]?.packageName
+            if (!requiredPackage.isNullOrBlank() && packageName != requiredPackage) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "packageName mismatch: JSON has '$packageName', expected '$requiredPackage'."
+                    )
                 )
             }
             val appName = root.optString("appName", builtInSignatures[appId]?.appName ?: appId)
@@ -725,6 +743,31 @@ object TeachModeRegistry {
             Result.success(imported)
         } catch (e: Exception) {
             Result.failure(IllegalArgumentException("Invalid JSON format: ${e.message ?: e.javaClass.simpleName}"))
+        }
+    }
+
+    fun isImportedUnverifiedSignature(signature: TeachModeAppSignature): Boolean {
+        return !signature.isUserCalibrated &&
+            signature.lastVerifiedTimestamp == IMPORTED_UNVERIFIED_TIMESTAMP
+    }
+
+    fun exportAllSignaturesAsJsonBundle(apps: List<InstalledAiAppProfile>): String {
+        return try {
+            val signaturesArray = JSONArray()
+            apps.forEach { app ->
+                val sig = getSignatureForApp(app)
+                signaturesArray.put(JSONObject(exportSignatureAsJson(sig)))
+            }
+            JSONObject().apply {
+                put("bundleFormat", "DEVEN-TeachModeBundle-1.0")
+                put("registryVersion", "DEVEN-TeachModeRegistry-2.0")
+                put("exportedAtMs", System.currentTimeMillis())
+                put("count", signaturesArray.length())
+                put("signatures", signaturesArray)
+            }.toString(2)
+        } catch (e: Exception) {
+            Log.w("TeachModeRegistry", "Failed to export all selector signatures bundle", e)
+            """{"bundleFormat":"DEVEN-TeachModeBundle-1.0","count":0,"signatures":[]}"""
         }
     }
 
