@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DevenPersistenceManager
+import com.example.data.PersistenceWriteStatus
 import com.example.models.MainUiState
 import com.example.models.NotebookLmSourceBundle
 import com.example.ui.components.VoidemExpandableProSection
@@ -56,6 +57,7 @@ import com.example.ui.components.VoidemPanel
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.VoidemBorderSubtle
+import com.example.ui.theme.VoidemDanger
 import com.example.ui.theme.VoidemNeonCyan
 import com.example.ui.theme.VoidemOnAccent
 import com.example.ui.theme.VoidemPrimaryAccent
@@ -104,16 +106,33 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
                 text = if (isPersian) {
                     "ساخت بسته خلاصه و پادکست جدید از پروژه"
                 } else {
-                    "COMPILE FRESH NOTEBOOKLM BUNDLE"
+                    "Compile NotebookLM Bundle"
                 },
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 11.sp
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                fontFamily = AppFontFamily
             )
         }
     }
 
     activeBundle?.let { bundle ->
         item {
+            val nlmWriteResult = DevenPersistenceManager.lastNotebookLmWriteResult
+            val badgeLabel = when {
+                nlmWriteResult == null -> if (isPersian) "آماده" else "Ready"
+                nlmWriteResult.isFullySucceeded -> if (isPersian) "ذخیره‌شده" else "Saved"
+                nlmWriteResult.status == PersistenceWriteStatus.QUEUED -> if (isPersian) "در صف" else "Queued"
+                nlmWriteResult.status == PersistenceWriteStatus.PARTIAL -> if (isPersian) "ذخیره ناقص" else "Partial"
+                nlmWriteResult.status == PersistenceWriteStatus.FAILED -> if (isPersian) "خطای ذخیره" else "Failed"
+                nlmWriteResult.metadataRequired && !nlmWriteResult.metadataSucceeded ->
+                    if (isPersian) "خطای فهرست" else "Meta Warn"
+                else -> if (isPersian) "آماده" else "Ready"
+            }
+            val badgeColor = when {
+                nlmWriteResult == null || nlmWriteResult.isFullySucceeded -> VoidemSuccess
+                nlmWriteResult.status == PersistenceWriteStatus.FAILED -> VoidemDanger
+                else -> VoidemWarning
+            }
             VoidemPanel(
                 modifier = Modifier.fillMaxWidth(),
                 accentColor = VoidemNeonCyan
@@ -129,28 +148,71 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
                                 text = bundle.title,
                                 color = VoidemPrimaryText,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = AppFontFamily
                             )
                             Text(
-                                text = "${bundle.sourceCount} Sources • ${bundle.totalWords} Words • ${bundle.createdAt}",
+                                text = if (isPersian) {
+                                    "${bundle.sourceCount} منبع • ${bundle.totalWords} کلمه • ${bundle.createdAt}"
+                                } else {
+                                    "${bundle.sourceCount} sources • ${bundle.totalWords} words • ${bundle.createdAt}"
+                                },
                                 color = VoidemNeonCyan,
-                                fontSize = 10.sp,
-                                fontFamily = MonoFontFamily
+                                fontSize = 10.5.sp,
+                                fontFamily = AppFontFamily
                             )
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = VoidemSuccess.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, VoidemSuccess)
+                            color = badgeColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, badgeColor),
+                            modifier = Modifier.testTag("notebooklm_write_status_badge")
                         ) {
                             Text(
-                                text = "READY",
-                                color = VoidemSuccess,
-                                fontSize = 9.sp,
+                                text = badgeLabel,
+                                color = badgeColor,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = MonoFontFamily,
+                                fontFamily = AppFontFamily,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
+                        }
+                    }
+                    if (nlmWriteResult != null && !nlmWriteResult.isFullySucceeded && nlmWriteResult.status != PersistenceWriteStatus.QUEUED) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isPersian) {
+                                    "ذخیره دیسک کامل نشد (${nlmWriteResult.succeededCount}/${nlmWriteResult.requestedCount} فایل)."
+                                } else {
+                                    "Disk save incomplete (${nlmWriteResult.succeededCount}/${nlmWriteResult.requestedCount} files)."
+                                },
+                                color = badgeColor,
+                                fontSize = 10.5.sp,
+                                fontFamily = AppFontFamily,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { viewModel.retryFailedPersistenceWrites() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("notebooklm_retry_write_button"),
+                                border = BorderStroke(1.dp, badgeColor),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (isPersian) "تلاش مجدد" else "Retry",
+                                    color = badgeColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = AppFontFamily
+                                )
+                            }
                         }
                     }
 
@@ -522,17 +584,25 @@ internal fun LazyListScope.archiveHybridStorageTiersItem(
                                         fontSize = 10.sp
                                     )
                                 }
+                                val tierColor = when {
+                                    tier.status.contains("ERROR", ignoreCase = true) ||
+                                        tier.status.contains("FAIL", ignoreCase = true) -> VoidemDanger
+                                    tier.status.contains("PARTIAL", ignoreCase = true) ||
+                                        tier.status.contains("SYNCING", ignoreCase = true) ||
+                                        tier.status.contains("در حال") -> VoidemWarning
+                                    else -> VoidemSuccess
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = VoidemSuccess.copy(alpha = 0.16f),
-                                    border = BorderStroke(1.dp, VoidemSuccess)
+                                    color = tierColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, tierColor)
                                 ) {
                                     Text(
                                         text = tier.status,
-                                        color = VoidemSuccess,
-                                        fontSize = 9.sp,
+                                        color = tierColor,
+                                        fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        fontFamily = MonoFontFamily,
+                                        fontFamily = AppFontFamily,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
@@ -561,10 +631,11 @@ internal fun LazyListScope.archiveHybridStorageTiersItem(
                                 text = if (isPersian) {
                                     "همگام‌سازی هر ۳ لایه حافظه"
                                 } else {
-                                    "SYNC ALL 3 STORAGE TIERS"
+                                    "Sync All 3 Storage Tiers"
                                 },
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                fontFamily = AppFontFamily
                             )
                         }
                     }
@@ -589,24 +660,28 @@ internal fun LazyListScope.archiveHybridStorageTiersItem(
                                     "Persisted phase checkpoints & verified test status"
                                 },
                                 color = VoidemSecondaryText,
-                                fontSize = 10.sp,
+                                fontSize = 10.5.sp,
+                                fontFamily = AppFontFamily,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Button(
                                 onClick = { viewModel.captureExecutionCheckpointSnapshot() },
-                                modifier = Modifier.testTag("capture_checkpoint_snapshot_button"),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("capture_checkpoint_snapshot_button"),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = VoidemSuccess,
                                     contentColor = VoidemOnAccent
                                 ),
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = if (isPersian) "ثبت چک‌پوینت جدید" else "Capture Checkpoint",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = AppFontFamily
                                 )
                             }
                         }
@@ -626,13 +701,14 @@ internal fun LazyListScope.archiveHybridStorageTiersItem(
                                 Text(
                                     text = if (isPersian) ckpt.phaseTitleFa else ckpt.phaseTitleEn,
                                     color = VoidemPrimaryText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = AppFontFamily
                                 )
                                 Text(
                                     text = "${ckpt.buildStatusBadge} • ${ckpt.timestamp}",
                                     color = VoidemSuccess,
-                                    fontSize = 9.sp,
+                                    fontSize = 9.5.sp,
                                     fontFamily = MonoFontFamily
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -644,16 +720,19 @@ internal fun LazyListScope.archiveHybridStorageTiersItem(
                                             content = ckpt.markdownReport
                                         )
                                     },
-                                    modifier = Modifier.testTag("share_checkpoint_${ckpt.id}"),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_checkpoint_${ckpt.id}"),
                                     border = BorderStroke(1.dp, VoidemPrimaryAccent),
                                     shape = RoundedCornerShape(6.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = if (isPersian) "اشتراک‌گذاری گزارش مارک‌داون" else "Export Markdown Report",
                                         color = VoidemPrimaryAccent,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = AppFontFamily
                                     )
                                 }
                             }

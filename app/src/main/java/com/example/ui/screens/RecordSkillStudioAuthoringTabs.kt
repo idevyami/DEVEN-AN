@@ -201,7 +201,7 @@ fun StepBuilderModeSection(
                             val isTarget = stepTargetInput == target.code
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable { stepTargetInput = target.code }
                                     .testTag("phone_target_${target.code.lowercase()}"),

@@ -549,11 +549,13 @@ class DevenPhase3RobolectricTest {
         )
 
         // 2. Interactive Workspace Terminal Shell (write, cat, sql, sysinfo)
-        viewModel.executeWorkspaceTerminalCommand("write test_terminal_note.md Real content written via workspace shell")
+        // Flush initial hydration writes and use a .txt file so background .md vault pruning cannot race between write and cat.
+        DevenPersistenceManager.flushPendingWritesNow()
+        viewModel.executeWorkspaceTerminalCommand("write test_terminal_note.txt Real content written via workspace shell")
         val writeEntry = viewModel.uiState.value.terminalHistory.first()
         assertEquals("Terminal write command should exit with 0", 0, writeEntry.exitCode)
 
-        viewModel.executeWorkspaceTerminalCommand("cat test_terminal_note.md")
+        viewModel.executeWorkspaceTerminalCommand("cat test_terminal_note.txt")
         val catEntry = viewModel.uiState.value.terminalHistory.first()
         assertTrue(
             "Terminal cat command should read back written content",

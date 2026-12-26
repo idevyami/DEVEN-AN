@@ -354,16 +354,130 @@ $taskChecklistBlock
             recordedSkillsCount = vm.recordedSkills.value.size
         )
 
+    fun getPersistenceHealthSnapshot(): com.example.models.PersistenceHealthSnapshot {
+        val isFa = _uiState.value.isPersian
+        val failedKeys = DevenPersistenceManager.lastFailedWriteKeys().sorted()
+        val failedDetails = failedKeys.map { key ->
+            val label = formatPersistenceKeyLabel(key, isFa)
+            val err = DevenPersistenceManager.lastWriteErrorForKey(key)
+                ?.trim()
+                ?.take(72)
+            if (!err.isNullOrEmpty()) "$label: $err" else label
+        }
+        val vaultRes = DevenPersistenceManager.lastObsidianVaultWriteResult
+        val vaultWarning = formatDiskWriteWarning(
+            label = if (isFa) "خزانه یادداشت‌ها" else "Obsidian vault",
+            result = vaultRes,
+            isPersian = isFa
+        )
+        val notebookRes = DevenPersistenceManager.lastNotebookLmWriteResult
+        val notebookWarning = formatDiskWriteWarning(
+            label = if (isFa) "بسته NotebookLM" else "NotebookLM bundle",
+            result = notebookRes,
+            isPersian = isFa
+        )
+        return com.example.models.PersistenceHealthSnapshot(
+            failedKeys = failedKeys,
+            failedKeyDetails = failedDetails,
+            hasPendingSnapshot = com.example.core.UnifiedAgentRuntime.hasPendingSnapshot(),
+            lastSnapshotError = com.example.core.UnifiedAgentRuntime.lastSnapshotError?.trim()?.takeIf { it.isNotEmpty() },
+            vaultWriteWarning = vaultWarning,
+            notebookLmWriteWarning = notebookWarning
+        )
+    }
+
     fun flushPendingPersistenceNow() {
+        if (com.example.core.UnifiedAgentRuntime.hasPendingSnapshot()) {
+            com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        }
         DevenPersistenceManager.flushPendingWritesNow()
+        val health = getPersistenceHealthSnapshot()
         _uiState.update { state ->
             state.copy(
-                lastStatusBanner = if (state.isPersian) {
-                    "تمام تغییرات معلق با موفقیت روی حافظه ذخیره شدند."
+                lastStatusBanner = if (health.hasAnyIssue) {
+                    if (state.isPersian) {
+                        "هشدار: برخی عملیات ذخیره هنوز تکمیل نشده یا با خطا مواجه شدند؛ جزئیات در تنظیمات قابل مشاهده است."
+                    } else {
+                        "Warning: some writes are still pending or failed; check Settings for details."
+                    }
                 } else {
-                    "All pending workspace changes flushed to storage."
+                    if (state.isPersian) {
+                        "تمام تغییرات معلق با موفقیت روی حافظه ذخیره شدند."
+                    } else {
+                        "All pending workspace changes flushed to storage."
+                    }
                 }
             )
+        }
+    }
+
+    fun retryFailedPersistenceWrites() {
+        val vaultRetry = if (DevenPersistenceManager.lastObsidianVaultWriteResult?.isFullySucceeded == false) {
+            DevenPersistenceManager.retryLastFailedVaultWrite()
+        } else {
+            null
+        }
+        val notebookRetry = if (DevenPersistenceManager.lastNotebookLmWriteResult?.isFullySucceeded == false) {
+            DevenPersistenceManager.retryLastFailedNotebookLmWrite()
+        } else {
+            null
+        }
+        if (com.example.core.UnifiedAgentRuntime.hasPendingSnapshot() ||
+            !com.example.core.UnifiedAgentRuntime.lastSnapshotError.isNullOrBlank()
+        ) {
+            com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        }
+        DevenPersistenceManager.flushPendingWritesNow()
+        val health = getPersistenceHealthSnapshot()
+        val retriedAnyFile = vaultRetry != null || notebookRetry != null
+        _uiState.update { state ->
+            val msg = when {
+                !health.hasAnyIssue -> if (state.isPersian) {
+                    "تلاش مجدد ذخیره موفق بود؛ خطای فعالی باقی نمانده است."
+                } else {
+                    "Retry succeeded; no active persistence errors remain."
+                }
+                retriedAnyFile -> if (state.isPersian) {
+                    "تلاش مجدد انجام شد اما بخشی از نوشتن‌ها هنوز نیاز به بررسی دارند."
+                } else {
+                    "Retry finished, but some writes still need attention."
+                }
+                else -> if (state.isPersian) {
+                    "هنوز هشدار ذخیره فعالی وجود دارد؛ جزئیات را در تنظیمات بررسی کنید."
+                } else {
+                    "Persistence warnings remain active; review details in Settings."
+                }
+            }
+            state.copy(lastStatusBanner = msg)
+        }
+    }
+
+    private fun formatDiskWriteWarning(
+        label: String,
+        result: com.example.data.PersistenceWriteResult?,
+        isPersian: Boolean
+    ): String? {
+        if (result == null) return null
+        if (result.isFullySucceeded) return null
+        val metadataIssue = result.metadataRequired && !result.metadataSucceeded
+        return when {
+            result.status == com.example.data.PersistenceWriteStatus.QUEUED -> null
+            result.status == com.example.data.PersistenceWriteStatus.PARTIAL -> if (isPersian) {
+                "$label: ذخیره ناقص (${result.succeededCount}/${result.requestedCount} فایل)"
+            } else {
+                "$label: partial write (${result.succeededCount}/${result.requestedCount} files)"
+            }
+            result.status == com.example.data.PersistenceWriteStatus.FAILED -> if (isPersian) {
+                "$label: خطای ذخیره (${result.failedCount} ناموفق)"
+            } else {
+                "$label: write failed (${result.failedCount} failed)"
+            }
+            metadataIssue -> if (isPersian) {
+                "$label: فایل‌ها ذخیره شدند اما ثبت فهرست (متادیتا) ناموفق بود"
+            } else {
+                "$label: files saved, but index metadata commit failed"
+            }
+            else -> null
         }
     }
 

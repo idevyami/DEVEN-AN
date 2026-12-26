@@ -534,7 +534,7 @@ fun RecordSkillStudioScreen(viewModel: MainViewModel) {
                                 ) {
                                     Surface(
                                         modifier = Modifier
-                                            .heightIn(min = 38.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable { selectedCategoryFilter = null },
                                         shape = RoundedCornerShape(10.dp),
@@ -554,7 +554,7 @@ fun RecordSkillStudioScreen(viewModel: MainViewModel) {
                                         val color = categoryAccentColor(cat)
                                         Surface(
                                             modifier = Modifier
-                                                .heightIn(min = 38.dp)
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { selectedCategoryFilter = if (active) null else cat },
                                             shape = RoundedCornerShape(10.dp),

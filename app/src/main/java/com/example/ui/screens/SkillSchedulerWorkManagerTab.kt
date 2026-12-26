@@ -381,7 +381,7 @@ fun SkillSchedulerWorkManagerSection(
                                 val active = targetHour == h && targetMinute == m
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable {
                                             targetHour = h
@@ -419,7 +419,7 @@ fun SkillSchedulerWorkManagerSection(
                                 val active = intervalMinutes == mins
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable { intervalMinutes = mins },
                                     shape = RoundedCornerShape(9.dp),
@@ -453,7 +453,7 @@ fun SkillSchedulerWorkManagerSection(
                                 val active = oneTimeDelayMinutes == mins
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable { oneTimeDelayMinutes = mins },
                                     shape = RoundedCornerShape(9.dp),
@@ -488,7 +488,7 @@ fun SkillSchedulerWorkManagerSection(
                                 val active = selectedEvent == evt
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable { selectedEvent = evt }
                                         .testTag("sched_event_${evt.name.lowercase()}"),

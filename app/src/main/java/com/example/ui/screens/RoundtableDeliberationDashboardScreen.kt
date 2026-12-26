@@ -511,7 +511,7 @@ private fun RoundtablePhaseOutputInspector(
                 if (selectedSeat != null) {
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onClearAgentFilter)
                             .testTag("roundtable_clear_agent_filter"),

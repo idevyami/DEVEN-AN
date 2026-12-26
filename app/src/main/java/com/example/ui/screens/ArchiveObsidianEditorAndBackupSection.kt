@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DevenPersistenceManager
+import com.example.data.PersistenceWriteStatus
 import com.example.models.MainUiState
 import com.example.models.ObsidianVaultNote
 import com.example.models.VaultEnrichmentUiState
@@ -80,6 +81,7 @@ import com.example.ui.components.VoidemPanel
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.VoidemBorderSubtle
+import com.example.ui.theme.VoidemDanger
 import com.example.ui.theme.VoidemMutedText
 import com.example.ui.theme.VoidemNeonCyan
 import com.example.ui.theme.VoidemOnAccent
@@ -128,6 +130,58 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val vaultWriteResult = DevenPersistenceManager.lastObsidianVaultWriteResult
+            if (vaultWriteResult != null &&
+                !vaultWriteResult.isFullySucceeded &&
+                vaultWriteResult.status != PersistenceWriteStatus.QUEUED
+            ) {
+                val warnColor = if (vaultWriteResult.status == PersistenceWriteStatus.FAILED) VoidemDanger else VoidemWarning
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = warnColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, warnColor.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_write_warning_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isPersian) {
+                                "هشدار ذخیره خزانه: ${vaultWriteResult.succeededCount}/${vaultWriteResult.requestedCount} فایل ذخیره شد."
+                            } else {
+                                "Vault save warning: ${vaultWriteResult.succeededCount}/${vaultWriteResult.requestedCount} files written."
+                            },
+                            color = warnColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = AppFontFamily,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.retryFailedPersistenceWrites() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_retry_write_button"),
+                            border = BorderStroke(1.dp, warnColor),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (isPersian) "تلاش مجدد" else "Retry",
+                                color = warnColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = AppFontFamily
+                            )
+                        }
+                    }
+                }
+            }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -172,7 +226,7 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
                 items(VaultNoteTemplateType.entries, key = { it.name }) { tpl ->
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onSelectVaultFolderFilter("ALL")
@@ -312,7 +366,7 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
                         ) {
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         viewModel.shareTextToSystemApps(
@@ -338,7 +392,7 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
 
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         editTitle = note.title
@@ -496,7 +550,7 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
                             )
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 36.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onToggleMarkdownPreviewMode() }
                                     .testTag("toggle_markdown_preview_mode"),

@@ -1204,18 +1204,51 @@ ${tagsList.joinToString("\n") { "  - ${it.removePrefix("#")}" }}
         )
 
         val updatedBundles = listOf(bundle) + state.notebookBundles
-        vm.persistOnIo { DevenPersistenceManager.writeNotebookLmBundleFiles(updatedBundles) }
 
         _uiState.update { current ->
             current.copy(
                 notebookBundles = updatedBundles,
                 activeNotebookBundleId = bundle.id,
                 lastStatusBanner = if (current.isPersian) {
-                    "بسته مرجع NotebookLM (${bundle.totalWords} کلمه) همراه با پرامپت پادکست آماده شد."
+                    "بسته مرجع NotebookLM (${bundle.totalWords} کلمه) ساخته شد؛ در حال ذخیره روی حافظه..."
                 } else {
-                    "NotebookLM grounding bundle (${bundle.totalWords} words) & podcast prompt compiled."
+                    "NotebookLM bundle (${bundle.totalWords} words) compiled; saving to storage..."
                 }
             )
+        }
+
+        vm.persistOnIo {
+            val writeResult = DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(updatedBundles)
+            _uiState.update { current ->
+                val banner = when {
+                    writeResult.isFullySucceeded -> if (current.isPersian) {
+                        "بسته NotebookLM (${bundle.totalWords} کلمه) و پرامپت پادکست با موفقیت ذخیره شدند."
+                    } else {
+                        "NotebookLM bundle (${bundle.totalWords} words) & podcast prompt saved to storage."
+                    }
+                    writeResult.status == com.example.data.PersistenceWriteStatus.PARTIAL -> if (current.isPersian) {
+                        "هشدار: ذخیره بسته NotebookLM ناقص بود (${writeResult.succeededCount}/${writeResult.requestedCount} فایل)."
+                    } else {
+                        "Warning: NotebookLM bundle write partial (${writeResult.succeededCount}/${writeResult.requestedCount} files)."
+                    }
+                    writeResult.status == com.example.data.PersistenceWriteStatus.FAILED -> if (current.isPersian) {
+                        "خطا: ذخیره بسته NotebookLM روی دیسک ناموفق بود؛ از بخش تنظیمات تلاش مجدد کنید."
+                    } else {
+                        "Error: NotebookLM bundle write failed; retry from Settings or Archive."
+                    }
+                    writeResult.metadataRequired && !writeResult.metadataSucceeded -> if (current.isPersian) {
+                        "هشدار: فایل بسته NotebookLM ذخیره شد اما ثبت متادیتای فهرست ناموفق بود."
+                    } else {
+                        "Warning: NotebookLM files saved, but index metadata commit failed."
+                    }
+                    else -> if (current.isPersian) {
+                        "بسته NotebookLM (${bundle.totalWords} کلمه) در صف ذخیره قرار گرفت."
+                    } else {
+                        "NotebookLM bundle (${bundle.totalWords} words) queued for save."
+                    }
+                }
+                current.copy(lastStatusBanner = banner)
+            }
         }
     }
 
@@ -1224,27 +1257,58 @@ ${tagsList.joinToString("\n") { "  - ${it.removePrefix("#")}" }}
         val writtenNotes = state.obsidianNotes.size
         val writtenBundles = state.notebookBundles.size
         val totalItems = writtenNotes + writtenBundles + state.memories.size + state.compiledPrompts.size
-        val syncTime = DevenPersistenceManager.recordHybridTierSync(totalItems)
-        vm.persistOnIo {
-            DevenPersistenceManager.writeObsidianVaultFiles(state.obsidianNotes)
-            DevenPersistenceManager.writeNotebookLmBundleFiles(state.notebookBundles)
-        }
 
         _uiState.update { current ->
             current.copy(
                 storageTiers = current.storageTiers.map { tier ->
-                    tier.copy(
-                        status = "SYNCED • 100%",
-                        syncedItemsCount = totalItems,
-                        lastSyncTime = syncTime
-                    )
+                    tier.copy(status = if (current.isPersian) "در حال ذخیره" else "SYNCING")
                 },
                 lastStatusBanner = if (current.isPersian) {
-                    "هر ۳ لایه حافظه + $writtenNotes یادداشت Obsidian + $writtenBundles بسته NotebookLM همگام‌سازی شدند."
+                    "در حال همگام‌سازی ۳ لایه حافظه و فایل‌های خزانه..."
                 } else {
-                    "All 3 hybrid tiers + $writtenNotes Obsidian notes + $writtenBundles NotebookLM packs synced."
+                    "Syncing 3 storage tiers and vault files..."
                 }
             )
+        }
+
+        vm.persistOnIo {
+            val notesResult = DevenPersistenceManager.writeObsidianVaultFilesDetailed(state.obsidianNotes)
+            val bundlesResult = DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(state.notebookBundles)
+            val allSucceeded = notesResult.isFullySucceeded && bundlesResult.isFullySucceeded
+            val anyFailed = notesResult.status == com.example.data.PersistenceWriteStatus.FAILED ||
+                bundlesResult.status == com.example.data.PersistenceWriteStatus.FAILED
+            val syncTime = if (allSucceeded) DevenPersistenceManager.recordHybridTierSync(totalItems) else null
+
+            _uiState.update { current ->
+                val tierStatus = when {
+                    allSucceeded -> "SYNCED • 100%"
+                    anyFailed -> "ERROR"
+                    else -> "PARTIAL"
+                }
+                val banner = when {
+                    allSucceeded -> if (current.isPersian) {
+                        "هر ۳ لایه حافظه + $writtenNotes یادداشت Obsidian + $writtenBundles بسته NotebookLM ذخیره شدند."
+                    } else {
+                        "All 3 tiers + $writtenNotes Obsidian notes + $writtenBundles NotebookLM bundles saved."
+                    }
+                    else -> if (current.isPersian) {
+                        "هشدار همگام‌سازی: خزانه ${notesResult.succeededCount}/${notesResult.requestedCount}، بسته ${bundlesResult.succeededCount}/${bundlesResult.requestedCount} ذخیره شد."
+                    } else {
+                        "Sync warning: Vault ${notesResult.succeededCount}/${notesResult.requestedCount}, NotebookLM ${bundlesResult.succeededCount}/${bundlesResult.requestedCount} saved."
+                    }
+                }
+                current.copy(
+                    storageTiers = current.storageTiers.map { tier ->
+                        tier.copy(
+                            status = tierStatus,
+                            syncedItemsCount = notesResult.succeededCount + bundlesResult.succeededCount +
+                                state.memories.size + state.compiledPrompts.size,
+                            lastSyncTime = syncTime ?: tier.lastSyncTime
+                        )
+                    },
+                    lastStatusBanner = banner
+                )
+            }
         }
     }
 }

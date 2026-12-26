@@ -88,6 +88,7 @@ import com.example.ui.theme.VoidemSecondaryText
 import com.example.ui.theme.VoidemSuccess
 import com.example.ui.theme.VoidemSurface
 import com.example.ui.theme.VoidemSurfaceElevated
+import com.example.ui.theme.VoidemWarning
 
 enum class DrawerSectionGroup(val titleFa: String, val titleEn: String) {
     CORE("بخش‌های اصلی", "CORE WORKSPACES"),
@@ -139,7 +140,9 @@ fun DevenNavigationDrawerSheet(
     onCloseDrawer: () -> Unit,
     onOpenOnboardingGuide: (() -> Unit)? = null,
     onShareWorkspaceSummary: (() -> Unit)? = null,
-    onOpenUnifiedSettings: (() -> Unit)? = null
+    onOpenUnifiedSettings: (() -> Unit)? = null,
+    hasPersistenceWarning: Boolean = false,
+    isPersistenceError: Boolean = false
 ) {
     val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
@@ -622,6 +625,16 @@ fun DevenNavigationDrawerSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (hasPersistenceWarning) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPersistenceError) VoidemDanger else VoidemWarning)
+                                    .testTag("settings_warning_dot")
+                            )
+                        }
                     }
                 }
             }

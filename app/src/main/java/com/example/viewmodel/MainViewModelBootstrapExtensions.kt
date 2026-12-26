@@ -2,7 +2,9 @@ package com.example.viewmodel
 
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import com.example.core.UnifiedAgentRuntime
 import com.example.data.DevenPersistenceManager
+import com.example.data.PersistenceWriteStatus
 import com.example.data.UserAppPreferences
 import com.example.models.AiResponseStyle
 import com.example.models.CommandDispatchRoute
@@ -28,15 +30,72 @@ import java.util.Date
  */
 private const val BOOTSTRAP_TAG = "DevenBootstrap"
 
+internal fun formatPersistenceKeyLabel(key: String, isPersian: Boolean): String = when {
+    key == DevenPersistenceManager.KEY_SAVED_RUNTIME_SNAPSHOT_JSON ->
+        if (isPersian) "اسنپ‌شات وضعیت عامل‌ها" else "Agent runtime snapshot"
+    key.contains("projects", ignoreCase = true) ->
+        if (isPersian) "پروژه‌ها و وظایف" else "Projects & tasks"
+    key.contains("memories", ignoreCase = true) ->
+        if (isPersian) "حافظه معنایی" else "Semantic memories"
+    key.contains("prompts", ignoreCase = true) ->
+        if (isPersian) "پرامپت‌های کامپایل‌شده" else "Compiled prompts"
+    key.contains("chat_threads", ignoreCase = true) ->
+        if (isPersian) "رشته‌های گفتگو" else "Chat threads"
+    key.contains("console_messages", ignoreCase = true) ->
+        if (isPersian) "پیام‌های کنسول" else "Console messages"
+    key.contains("obsidian", ignoreCase = true) || key.contains("vault", ignoreCase = true) ->
+        if (isPersian) "خزانه یادداشت‌ها" else "Obsidian vault"
+    key.contains("notebook", ignoreCase = true) ->
+        if (isPersian) "بسته NotebookLM" else "NotebookLM bundle"
+    key.contains("skills", ignoreCase = true) || key.contains("skill_chains", ignoreCase = true) ->
+        if (isPersian) "مهارت‌ها و زنجیره‌ها" else "Skills & chains"
+    key.contains("channel", ignoreCase = true) ->
+        if (isPersian) "کانال‌های مشترک" else "Shared channels"
+    else ->
+        if (isPersian) "داده‌های محلی ($key)" else "Local data ($key)"
+}
+
+internal fun formatPersistenceErrorBanner(
+    key: String,
+    errorDetail: String?,
+    isPersian: Boolean
+): String {
+    val label = formatPersistenceKeyLabel(key, isPersian)
+    val cleanDetail = errorDetail
+        ?.trim()
+        ?.replace('\n', ' ')
+        ?.take(88)
+        ?.takeIf { it.isNotEmpty() }
+    return if (isPersian) {
+        if (cleanDetail != null) {
+            "هشدار ذخیره محلی ($label): $cleanDetail"
+        } else {
+            "هشدار: ذخیره محلی ($label) با خطا مواجه شد."
+        }
+    } else {
+        if (cleanDetail != null) {
+            "Save warning ($label): $cleanDetail"
+        } else {
+            "Warning: local save failed for $label."
+        }
+    }
+}
+
 internal fun MainViewModel.bootstrapInitialStateAndObservers() {
     DevenPersistenceManager.onPersistenceError = { key ->
+        val rawDetail = DevenPersistenceManager.lastWriteErrorForKey(key)
+            ?: if (key == DevenPersistenceManager.KEY_SAVED_RUNTIME_SNAPSHOT_JSON) {
+                UnifiedAgentRuntime.lastSnapshotError
+            } else {
+                null
+            }
         _uiState.update { state ->
             state.copy(
-                lastStatusBanner = if (state.isPersian) {
-                    "هشدار: ذخیره محلی ($key) با خطا مواجه شد."
-                } else {
-                    "Warning: local save failed for '$key'."
-                }
+                lastStatusBanner = formatPersistenceErrorBanner(
+                    key = key,
+                    errorDetail = rawDetail,
+                    isPersian = state.isPersian
+                )
             )
         }
     }
@@ -181,9 +240,29 @@ private fun MainViewModel.launchAsyncWorkspaceHydration() {
                     subsystems = DevenPersistenceManager.collectRealSubsystemDiagnostics(updated)
                 )
             }
-            DevenPersistenceManager.runOnIoDispatcher {
-                DevenPersistenceManager.writeObsidianVaultFiles(_uiState.value.obsidianNotes)
-                DevenPersistenceManager.writeNotebookLmBundleFiles(_uiState.value.notebookBundles)
+            val hydrationWriteWarnings = DevenPersistenceManager.runOnIoDispatcher {
+                val warnings = mutableListOf<String>()
+                val vaultRes = DevenPersistenceManager.writeObsidianVaultFilesDetailed(_uiState.value.obsidianNotes)
+                if (!vaultRes.isFullySucceeded && vaultRes.status != PersistenceWriteStatus.QUEUED) {
+                    warnings += if (_uiState.value.isPersian) "خزانه یادداشت‌ها (${vaultRes.failedCount} ناموفق)" else "Obsidian vault (${vaultRes.failedCount} failed)"
+                }
+                val nlmRes = DevenPersistenceManager.writeNotebookLmBundleFilesDetailed(_uiState.value.notebookBundles)
+                if (!nlmRes.isFullySucceeded && nlmRes.status != PersistenceWriteStatus.QUEUED) {
+                    warnings += if (_uiState.value.isPersian) "بسته NotebookLM (${nlmRes.failedCount} ناموفق)" else "NotebookLM bundle (${nlmRes.failedCount} failed)"
+                }
+                warnings
+            }
+            if (hydrationWriteWarnings.isNotEmpty()) {
+                val summary = hydrationWriteWarnings.joinToString(" • ")
+                _uiState.update { state ->
+                    state.copy(
+                        lastStatusBanner = if (state.isPersian) {
+                            "هشدار همگام‌سازی اولیه دیسک: $summary"
+                        } else {
+                            "Initial disk sync warning: $summary"
+                        }
+                    )
+                }
             }
             refreshAccessibilityAndInstalledAppsStatus()
             refreshDerivedSummaries()

@@ -59,10 +59,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.cloud.CloudSyncStateSnapshot
 import com.example.models.AiResponseStyle
 import com.example.models.LocalStorageStats
+import com.example.models.PersistenceHealthSnapshot
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.VoidemBackground
 import com.example.ui.theme.VoidemBorderSubtle
+import com.example.ui.theme.VoidemDanger
 import com.example.ui.theme.VoidemNeonCyan
 import com.example.ui.theme.VoidemOnAccent
 import com.example.ui.theme.VoidemPrimaryAccent
@@ -73,6 +75,7 @@ import com.example.ui.theme.VoidemSuccess
 import com.example.ui.theme.VoidemSurface
 import com.example.ui.theme.VoidemSurfaceElevated
 import com.example.ui.theme.VoidemWarning
+import androidx.compose.material.icons.filled.Warning
 
 /**
  * Wave 17 Unified Settings & Personalization Panel.
@@ -88,6 +91,7 @@ fun DevenUnifiedSettingsDialog(
     aiResponseStyle: AiResponseStyle,
     cloudSyncState: CloudSyncStateSnapshot,
     storageStats: LocalStorageStats,
+    persistenceHealth: PersistenceHealthSnapshot = PersistenceHealthSnapshot(),
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
     onToggleProMode: () -> Unit,
@@ -96,6 +100,7 @@ fun DevenUnifiedSettingsDialog(
     onTriggerCloudSync: () -> Unit,
     onOpenCloudStatusCenter: () -> Unit,
     onFlushWrites: () -> Unit,
+    onRetryFailedWrites: (() -> Unit)? = null,
     onClearTempCache: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -476,6 +481,123 @@ fun DevenUnifiedSettingsDialog(
                                     fontSize = 11.sp,
                                     fontFamily = MonoFontFamily
                                 )
+                            }
+                        }
+
+                        if (persistenceHealth.hasAnyIssue) {
+                            val hasError = persistenceHealth.failedKeys.isNotEmpty() ||
+                                !persistenceHealth.lastSnapshotError.isNullOrBlank() ||
+                                !persistenceHealth.vaultWriteWarning.isNullOrBlank() ||
+                                !persistenceHealth.notebookLmWriteWarning.isNullOrBlank()
+                            val alertTint = if (hasError) VoidemDanger else VoidemWarning
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = alertTint.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, alertTint.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_persistence_warning_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = if (isPersian) "هشدار ذخیره محلی" else "Local save warning",
+                                            tint = alertTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (isPersian) {
+                                                if (hasError) "هشدار پایداری ذخیره محلی" else "اسنپ‌شات در صف ذخیره است"
+                                            } else {
+                                                if (hasError) "Local persistence warning" else "Snapshot pending flush"
+                                            },
+                                            color = alertTint,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = AppFontFamily
+                                        )
+                                    }
+                                    if (persistenceHealth.hasPendingSnapshot) {
+                                        Text(
+                                            text = if (isPersian) {
+                                                "• اسنپ‌شات وضعیت عامل‌ها هنوز روی حافظه تثبیت نشده است."
+                                            } else {
+                                                "• Agent runtime snapshot has pending changes not yet flushed."
+                                            },
+                                            color = VoidemPrimaryText,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = AppFontFamily
+                                        )
+                                    }
+                                    persistenceHealth.lastSnapshotError?.let { err ->
+                                        Text(
+                                            text = if (isPersian) {
+                                                "• خطای اسنپ‌شات: $err"
+                                            } else {
+                                                "• Snapshot error: $err"
+                                            },
+                                            color = VoidemPrimaryText,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = AppFontFamily
+                                        )
+                                    }
+                                    persistenceHealth.vaultWriteWarning?.let { warn ->
+                                        Text(
+                                            text = "• $warn",
+                                            color = VoidemPrimaryText,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = AppFontFamily
+                                        )
+                                    }
+                                    persistenceHealth.notebookLmWriteWarning?.let { warn ->
+                                        Text(
+                                            text = "• $warn",
+                                            color = VoidemPrimaryText,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = AppFontFamily
+                                        )
+                                    }
+                                    persistenceHealth.failedKeyDetails.take(3).forEach { detail ->
+                                        Text(
+                                            text = "• $detail",
+                                            color = VoidemPrimaryText,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = AppFontFamily,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (onRetryFailedWrites != null && persistenceHealth.canRetryDiskWrites) {
+                                        OutlinedButton(
+                                            onClick = onRetryFailedWrites,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_retry_failed_writes_button"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, alertTint.copy(alpha = 0.75f))
+                                        ) {
+                                            Text(
+                                                text = if (isPersian) "تلاش مجدد برای ذخیره ناموفق" else "Retry Failed Writes",
+                                                color = alertTint,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = AppFontFamily,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 

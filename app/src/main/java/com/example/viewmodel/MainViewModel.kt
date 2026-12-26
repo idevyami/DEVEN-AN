@@ -1458,7 +1458,9 @@ class MainViewModel : ViewModel() {
     fun applyPlannedSprintTasksToActiveProject(): Int = wave17Coordinator.applyPlannedSprintTasksToActiveProject()
 
     fun getLocalStorageStats(): LocalStorageStats = wave17Coordinator.getLocalStorageStats()
+    fun getPersistenceHealthSnapshot(): com.example.models.PersistenceHealthSnapshot = wave17Coordinator.getPersistenceHealthSnapshot()
     fun flushPendingPersistenceNow() = wave17Coordinator.flushPendingPersistenceNow()
+    fun retryFailedPersistenceWrites() = wave17Coordinator.retryFailedPersistenceWrites()
     fun clearTransientCacheAndNotify(): Int = wave17Coordinator.clearTransientCacheAndNotify()
 
     // ═══════════════════════════════════════════════════════════════════════

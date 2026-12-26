@@ -140,6 +140,34 @@ data class LocalStorageStats(
     val cacheSizeKb: Int
 )
 
+/**
+ * Live local durability health summary surfaced inside Settings so users see
+ * pending snapshots, failed preference commits, or partial Vault/NotebookLM writes.
+ */
+@Immutable
+data class PersistenceHealthSnapshot(
+    val failedKeys: List<String> = emptyList(),
+    val failedKeyDetails: List<String> = emptyList(),
+    val hasPendingSnapshot: Boolean = false,
+    val lastSnapshotError: String? = null,
+    val vaultWriteWarning: String? = null,
+    val notebookLmWriteWarning: String? = null
+) {
+    val hasAnyIssue: Boolean
+        get() = failedKeys.isNotEmpty() ||
+            hasPendingSnapshot ||
+            !lastSnapshotError.isNullOrBlank() ||
+            !vaultWriteWarning.isNullOrBlank() ||
+            !notebookLmWriteWarning.isNullOrBlank()
+
+    val canRetryDiskWrites: Boolean
+        get() = failedKeys.isNotEmpty() ||
+            hasPendingSnapshot ||
+            !lastSnapshotError.isNullOrBlank() ||
+            !vaultWriteWarning.isNullOrBlank() ||
+            !notebookLmWriteWarning.isNullOrBlank()
+}
+
 object Wave17Catalog {
 
     val consoleSlashCommands: List<ConsoleSlashCommand> = listOf(

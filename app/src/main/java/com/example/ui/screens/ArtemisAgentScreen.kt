@@ -808,12 +808,12 @@ private fun ArtemisSensitiveApprovalCard(
                 )
                 Text(
                     text = if (isPersian) {
-                        "دروازه ایمنی: تأیید اقدام حساس (گام ${pending.stepNumber})"
+                        "تأیید اقدام حساس • گام ${pending.stepNumber}"
                     } else {
-                        "Safety Gate: Confirm Sensitive Action (Step ${pending.stepNumber})"
+                        "Confirm Sensitive Action • Step ${pending.stepNumber}"
                     },
                     color = VoidemWarning,
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = AppFontFamily
                 )
@@ -821,9 +821,9 @@ private fun ArtemisSensitiveApprovalCard(
 
             Text(
                 text = if (isPersian) {
-                    "اقدام: ${pending.actionPlan.actionType.titleFa} • هدف: ${pending.targetSummary}"
+                    "${pending.actionPlan.actionType.titleFa} — ${pending.targetSummary}"
                 } else {
-                    "Action: ${pending.actionPlan.actionType.titleEn} • Target: ${pending.targetSummary}"
+                    "${pending.actionPlan.actionType.titleEn} — ${pending.targetSummary}"
                 },
                 color = VoidemPrimaryText,
                 fontSize = 13.sp,
@@ -876,7 +876,9 @@ private fun ArtemisSensitiveApprovalCard(
                         text = if (isPersian) "تأیید همین گام" else "Approve Once",
                         fontFamily = AppFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
 
@@ -892,11 +894,13 @@ private fun ArtemisSensitiveApprovalCard(
                     Icon(Icons.Default.Warning, contentDescription = null, tint = VoidemWarning, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isPersian) "رد و مسیر جایگزین" else "Reject & Replan",
+                        text = if (isPersian) "رد و بازبرنامه‌ریزی" else "Reject & Replan",
                         color = VoidemWarning,
                         fontFamily = AppFontFamily,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }
@@ -913,11 +917,13 @@ private fun ArtemisSensitiveApprovalCard(
                 Icon(Icons.Default.Close, contentDescription = null, tint = VoidemDanger, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isPersian) "لغو کامل مأموریت" else "Abort Entire Mission",
+                    text = if (isPersian) "لغو مأموریت" else "Abort Mission",
                     color = VoidemDanger,
                     fontFamily = AppFontFamily,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }

@@ -151,6 +151,7 @@ object DevenPersistenceManager {
 
     private val runtimeSnapshotVersionCounter = AtomicLong(0L)
     private val lastCommittedRuntimeSnapshotVersion = AtomicLong(0L)
+    private val runtimeCommitLock = Any()
     @Volatile
     private var queuedRuntimeSnapshotVersion: Long = 0L
     @Volatile
@@ -176,6 +177,8 @@ object DevenPersistenceManager {
     private const val KEY_OBSERVABILITY_AUDIT_JSON = "saved_observability_events_json"
     private const val KEY_SAVED_SYSTEM_EVENT_BUS_JSON = "saved_system_event_bus_json"
     internal const val KEY_SAVED_RUNTIME_SNAPSHOT_JSON = "saved_unified_runtime_snapshot_json"
+    internal const val KEY_OBSIDIAN_VAULT_WRITE_ERROR = "obsidian_vault_write"
+    internal const val KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR = "notebooklm_bundle_write"
     private const val KEY_SAVED_RUNTIME_SNAPSHOT_VERSION = "saved_unified_runtime_snapshot_version"
     private const val KEY_SAVED_PROJECTS_JSON = "saved_workspace_projects_json"
     private const val KEY_SAVED_MEMORIES_JSON = "saved_semantic_memories_json"
@@ -650,9 +653,12 @@ object DevenPersistenceManager {
             lastObsidianVaultWriteResult = finalResult
             if (!finalResult.isFullySucceeded) {
                 lastFailedObsidianVaultNotes = generation to snapshot
-                onPersistenceError?.invoke("obsidian_vault_write")
+                lastWriteErrorByKey[KEY_OBSIDIAN_VAULT_WRITE_ERROR] =
+                    finalResult.errorMessage ?: "Obsidian vault write incomplete (${finalResult.succeededCount}/${finalResult.requestedCount})"
+                onPersistenceError?.invoke(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
             } else {
                 lastFailedObsidianVaultNotes = null
+                lastWriteErrorByKey.remove(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
                 obsidianVaultRetryAttempts.set(0L)
             }
         }
@@ -675,7 +681,8 @@ object DevenPersistenceManager {
         ).also {
             lastObsidianVaultWriteResult = it
             lastFailedObsidianVaultNotes = generation to notes.toList()
-            onPersistenceError?.invoke("obsidian_vault_write")
+            lastWriteErrorByKey[KEY_OBSIDIAN_VAULT_WRITE_ERROR] = "Application context unavailable"
+            onPersistenceError?.invoke(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
         }
         val snapshot = notes.toList()
         if (!asyncDebounceEnabled) {
@@ -835,7 +842,8 @@ object DevenPersistenceManager {
         ).also {
             lastNotebookLmWriteResult = it
             lastFailedNotebookLmBundles = generation to bundles.toList()
-            onPersistenceError?.invoke("notebooklm_bundle_write")
+            lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] = "Application context unavailable"
+            onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
         }
         val snapshot = bundles.toList()
         val result = try {
@@ -856,9 +864,12 @@ object DevenPersistenceManager {
             lastNotebookLmWriteResult = result
             if (!result.isFullySucceeded) {
                 lastFailedNotebookLmBundles = generation to snapshot
-                onPersistenceError?.invoke("notebooklm_bundle_write")
+                lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] =
+                    result.errorMessage ?: "NotebookLM write incomplete (${result.succeededCount}/${result.requestedCount})"
+                onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
             } else {
                 lastFailedNotebookLmBundles = null
+                lastWriteErrorByKey.remove(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
                 notebookLmRetryAttempts.set(0L)
             }
         }
@@ -898,7 +909,12 @@ object DevenPersistenceManager {
             lastNotebookLmWriteResult = result
             if (result.isFullySucceeded) {
                 lastFailedNotebookLmBundles = null
+                lastWriteErrorByKey.remove(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
                 notebookLmRetryAttempts.set(0L)
+            } else {
+                lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] =
+                    result.errorMessage ?: "NotebookLM retry incomplete (${result.succeededCount}/${result.requestedCount})"
+                onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
             }
         }
         return result
@@ -1845,6 +1861,7 @@ object DevenPersistenceManager {
             completeOnce(false, "Application context unavailable")
             return
         }
+        var useAsyncPath = false
         var rejectMessage: String? = null
         val effectiveVersion = synchronized(runtimeVersionLock) {
             val candidate = if (version > 0L) {
@@ -1858,7 +1875,8 @@ object DevenPersistenceManager {
                 rejectMessage = "Rejected $kind runtime snapshot version $candidate <= queued/in-flight $highestPendingOrActive"
             } else {
                 runtimeSnapshotVersionCounter.updateAndGet { prev -> maxOf(prev, candidate) }
-                if (asyncDebounceEnabled) {
+                useAsyncPath = asyncDebounceEnabled
+                if (useAsyncPath) {
                     queuedRuntimeSnapshotVersion = candidate
                 }
             }
@@ -1870,6 +1888,83 @@ object DevenPersistenceManager {
             completeOnce(false, earlyReject)
             return
         }
+
+        // Helper executed strictly under runtimeCommitLock; returns (succeeded, errorMessage)
+        // with NO callbacks invoked while holding any lock.
+        fun performSerializedCommit(): Pair<Boolean, String?> {
+            return synchronized(runtimeCommitLock) {
+                synchronized(runtimeVersionLock) {
+                    if (queuedRuntimeSnapshotVersion == effectiveVersion) {
+                        queuedRuntimeSnapshotVersion = 0L
+                    }
+                    if (inFlightRuntimeSnapshotVersion < effectiveVersion) {
+                        inFlightRuntimeSnapshotVersion = effectiveVersion
+                    }
+                }
+                try {
+                    runCatching {
+                        val highestQueuedOrActive = synchronized(runtimeVersionLock) {
+                            maxOf(queuedRuntimeSnapshotVersion, inFlightRuntimeSnapshotVersion)
+                        }
+                        if (effectiveVersion < highestQueuedOrActive) {
+                            return@runCatching false to "Rejected stale runtime snapshot version $effectiveVersion < active/queued $highestQueuedOrActive"
+                        }
+                        val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        val persistedVersion = maxOf(
+                            lastCommittedRuntimeSnapshotVersion.get(),
+                            sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
+                        )
+                        if (effectiveVersion <= persistedVersion) {
+                            val kind = if (effectiveVersion == persistedVersion) "duplicate" else "stale"
+                            return@runCatching false to "Rejected $kind runtime snapshot version $effectiveVersion <= $persistedVersion"
+                        }
+                        val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
+                            ?: sp.edit()
+                                .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
+                                .putLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, effectiveVersion)
+                                .commit()
+                        if (ok) {
+                            lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
+                            com.example.core.UnifiedAgentRuntime.bumpSnapshotVersionAtLeast(effectiveVersion)
+                            true to null
+                        } else {
+                            false to "SharedPreferences commit returned false for runtime snapshot"
+                        }
+                    }.getOrElse { err ->
+                        Log.w(TAG, "Failed committing runtime snapshot version=$effectiveVersion", err)
+                        false to (err.message ?: err.javaClass.simpleName)
+                    }
+                } finally {
+                    synchronized(runtimeVersionLock) {
+                        if (inFlightRuntimeSnapshotVersion == effectiveVersion) {
+                            inFlightRuntimeSnapshotVersion = 0L
+                        }
+                    }
+                }
+            }
+        }
+
+        fun reportOutcomeOutsideLocks(result: Pair<Boolean, String?>) {
+            if (result.first) {
+                lastWriteErrorByKey.remove(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+                completeOnce(true, null)
+            } else {
+                val errMsg = result.second ?: "Runtime snapshot commit failed"
+                lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = errMsg
+                onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+                completeOnce(false, errMsg)
+            }
+        }
+
+        // Synchronous path: serialize version check + commit directly under runtimeCommitLock
+        // so two racing sync threads can never let a lower version supersede or overwrite a higher one,
+        // and deliver callbacks strictly after releasing every lock.
+        if (!useAsyncPath) {
+            val result = performSerializedCommit()
+            reportOutcomeOutsideLocks(result)
+            return
+        }
+
         enqueueDebouncedWrite(
             key = KEY_SAVED_RUNTIME_SNAPSHOT_JSON,
             onSuperseded = {
@@ -1898,63 +1993,8 @@ object DevenPersistenceManager {
                 completeOnce(false, "Rejected $kind runtime snapshot version $effectiveVersion <= queued $existingVer")
             }
         ) {
-            synchronized(runtimeVersionLock) {
-                if (queuedRuntimeSnapshotVersion == effectiveVersion) {
-                    queuedRuntimeSnapshotVersion = 0L
-                }
-                if (inFlightRuntimeSnapshotVersion < effectiveVersion) {
-                    inFlightRuntimeSnapshotVersion = effectiveVersion
-                }
-            }
-            val committed = try {
-                runCatching {
-                    val highestQueuedOrActive = synchronized(runtimeVersionLock) {
-                        maxOf(queuedRuntimeSnapshotVersion, inFlightRuntimeSnapshotVersion)
-                    }
-                    if (effectiveVersion < highestQueuedOrActive) {
-                        return@runCatching false to "Rejected stale runtime snapshot version $effectiveVersion < active/queued $highestQueuedOrActive"
-                    }
-                    val sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    val persistedVersion = maxOf(
-                        lastCommittedRuntimeSnapshotVersion.get(),
-                        sp.getLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, 0L)
-                    )
-                    if (effectiveVersion <= persistedVersion) {
-                        val kind = if (effectiveVersion == persistedVersion) "duplicate" else "stale"
-                        return@runCatching false to "Rejected $kind runtime snapshot version $effectiveVersion <= $persistedVersion"
-                    }
-                    val ok = runtimeSnapshotCommitOverride?.invoke(ctx, rawJson, effectiveVersion)
-                        ?: sp.edit()
-                            .putString(KEY_SAVED_RUNTIME_SNAPSHOT_JSON, rawJson)
-                            .putLong(KEY_SAVED_RUNTIME_SNAPSHOT_VERSION, effectiveVersion)
-                            .commit()
-                    if (ok) {
-                        lastCommittedRuntimeSnapshotVersion.updateAndGet { prev -> maxOf(prev, effectiveVersion) }
-                        com.example.core.UnifiedAgentRuntime.bumpSnapshotVersionAtLeast(effectiveVersion)
-                        true to null
-                    } else {
-                        false to "SharedPreferences commit returned false for runtime snapshot"
-                    }
-                }.getOrElse { err ->
-                    Log.w(TAG, "Failed committing runtime snapshot version=$effectiveVersion", err)
-                    false to (err.message ?: err.javaClass.simpleName)
-                }
-            } finally {
-                synchronized(runtimeVersionLock) {
-                    if (inFlightRuntimeSnapshotVersion == effectiveVersion) {
-                        inFlightRuntimeSnapshotVersion = 0L
-                    }
-                }
-            }
-            if (committed.first) {
-                lastWriteErrorByKey.remove(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
-                completeOnce(true, null)
-            } else {
-                val errMsg = committed.second ?: "Runtime snapshot commit failed"
-                lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = errMsg
-                onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
-                completeOnce(false, errMsg)
-            }
+            val result = performSerializedCommit()
+            reportOutcomeOutsideLocks(result)
         }
     }
 

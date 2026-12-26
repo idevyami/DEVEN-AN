@@ -709,6 +709,19 @@ fun DevenCommandCenterApp(
         }
     }
 
+    val topBarPersistenceHealth = remember(
+        state.lastStatusBanner,
+        state.obsidianNotes.size,
+        state.notebookBundles.size,
+        isUnifiedSettingsOpen
+    ) {
+        viewModel.getPersistenceHealthSnapshot()
+    }
+    val hasPersistenceError = topBarPersistenceHealth.failedKeys.isNotEmpty() ||
+        !topBarPersistenceHealth.lastSnapshotError.isNullOrBlank() ||
+        !topBarPersistenceHealth.vaultWriteWarning.isNullOrBlank() ||
+        !topBarPersistenceHealth.notebookLmWriteWarning.isNullOrBlank()
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -732,7 +745,9 @@ fun DevenCommandCenterApp(
                 onCloseDrawer = { coroutineScope.launch { drawerState.close() } },
                 onOpenOnboardingGuide = { viewModel.selectScreen(AppScreen.HELP_GUIDE_CENTER) },
                 onShareWorkspaceSummary = shareWorkspaceSummary,
-                onOpenUnifiedSettings = { isUnifiedSettingsOpen = true }
+                onOpenUnifiedSettings = { isUnifiedSettingsOpen = true },
+                hasPersistenceWarning = topBarPersistenceHealth.hasAnyIssue,
+                isPersistenceError = hasPersistenceError
             )
         }
     ) {
@@ -818,7 +833,17 @@ fun DevenCommandCenterApp(
                                             tint = if (isDrawerOnlyScreenActive) VoidemPrimaryAccent else VoidemPrimaryText,
                                             modifier = Modifier.size(20.dp)
                                         )
-                                        if (isDrawerOnlyScreenActive) {
+                                        if (topBarPersistenceHealth.hasAnyIssue) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(5.dp)
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (hasPersistenceError) VoidemDanger else VoidemWarning)
+                                                    .testTag("nav_drawer_persistence_dot")
+                                            )
+                                        } else if (isDrawerOnlyScreenActive) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -1607,6 +1632,14 @@ fun DevenCommandCenterApp(
                     ) {
                         viewModel.getLocalStorageStats()
                     }
+                    val persistenceHealth = remember(
+                        storageStatsRefreshTick,
+                        state.lastStatusBanner,
+                        state.obsidianNotes.size,
+                        state.notebookBundles.size
+                    ) {
+                        viewModel.getPersistenceHealthSnapshot()
+                    }
                     DevenUnifiedSettingsDialog(
                         isPersian = state.isPersian,
                         isDarkTheme = state.isDarkTheme,
@@ -1615,6 +1648,7 @@ fun DevenCommandCenterApp(
                         aiResponseStyle = state.aiResponseStyle,
                         cloudSyncState = cloudSyncState,
                         storageStats = storageStats,
+                        persistenceHealth = persistenceHealth,
                         onToggleTheme = { viewModel.toggleThemeMode() },
                         onToggleLanguage = { viewModel.toggleLanguage() },
                         onToggleProMode = { viewModel.toggleAdvancedProMode() },
@@ -1627,6 +1661,10 @@ fun DevenCommandCenterApp(
                         },
                         onFlushWrites = {
                             viewModel.flushPendingPersistenceNow()
+                            storageStatsRefreshTick++
+                        },
+                        onRetryFailedWrites = {
+                            viewModel.retryFailedPersistenceWrites()
                             storageStatsRefreshTick++
                         },
                         onClearTempCache = {

@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.models.ExecutableWorkflowNode
@@ -420,13 +421,13 @@ internal fun WorkflowNodeCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isPersian) {
-                                    "ایستگاه بازبینی فرمانده (Human Approval Checkpoint)"
+                                    "ایستگاه تأیید انسانی"
                                 } else {
-                                    "HUMAN COMMANDER APPROVAL CHECKPOINT"
+                                    "Human Approval Checkpoint"
                                 },
                                 color = VoidemWarning,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 fontFamily = AppFontFamily
                             )
                         }
@@ -450,9 +451,12 @@ internal fun WorkflowNodeCard(
                                 Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (isPersian) "تایید و ادامه خط لوله" else "Approve & Continue",
+                                    text = if (isPersian) "تأیید و ادامه" else "Approve & Continue",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    fontFamily = AppFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             OutlinedButton(
@@ -467,10 +471,13 @@ internal fun WorkflowNodeCard(
                                 Icon(imageVector = Icons.Default.Refresh, contentDescription = null, tint = VoidemDanger, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (isPersian) "رد و بازنگری مجدد" else "Reject & Retry",
+                                    text = if (isPersian) "رد و بازنگری" else "Reject & Retry",
                                     color = VoidemDanger,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    fontFamily = AppFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

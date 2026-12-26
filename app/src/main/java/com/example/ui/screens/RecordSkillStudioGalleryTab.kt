@@ -275,7 +275,7 @@ fun TemplatesAndCloudGalleryTabSection(
                             val picked = selectedSkillToPublish == s.id
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable { selectedSkillToPublish = s.id },
                                 shape = RoundedCornerShape(9.dp),
