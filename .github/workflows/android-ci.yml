@@ -30,6 +30,39 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Validate ci/google-services.ci.json fixture
+        run: |
+          python3 - <<'PY'
+          import json
+          with open("ci/google-services.ci.json", "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data["project_info"]["project_id"] == "deven-ci-fixture", "Unexpected project_id"
+          clients = data["client"]
+          assert len(clients) >= 1, "Missing client entry"
+          client = clients[0]
+          pkg = client["client_info"]["android_client_info"]["package_name"]
+          assert pkg == "com.aistudio.orchestrator.kxmpzq", f"Unexpected package_name: {pkg}"
+          oauth = client.get("oauth_client", [])
+          assert len(oauth) >= 1 and oauth[0].get("client_type") == 3, "Missing client_type 3 oauth_client"
+          api_key = client["api_key"][0]["current_key"]
+          assert api_key.startswith("CI-PLACEHOLDER"), "Fixture API key must remain a CI placeholder"
+          print("ci/google-services.ci.json validated OK")
+          PY
+
+      - name: Prepare google-services.json (CI secret or deterministic fixture)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Provisioned app/google-services.json from repository secret"
+          else
+            cp ci/google-services.ci.json app/google-services.json
+            echo "Provisioned app/google-services.json from ci/google-services.ci.json fixture"
+          fi
+
       - name: Compile app & androidTest Kotlin sources
         run: ./gradlew :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin --no-daemon
 
@@ -58,7 +91,10 @@ jobs:
           --tests "com.example.DevenWave51*"
           --tests "com.example.DevenWave52*"
           --tests "com.example.DevenWave53*"
+          --tests "com.example.DevenWave54*"
           --tests "com.example.DevenWave55*"
+          --tests "com.example.DevenWave56*"
+          --tests "com.example.DevenWave57*"
 
       - name: Upload unit test report on failure
         if: failure()
@@ -84,6 +120,20 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare google-services.json (CI secret or deterministic fixture)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Provisioned app/google-services.json from repository secret"
+          else
+            cp ci/google-services.ci.json app/google-services.json
+            echo "Provisioned app/google-services.json from ci/google-services.ci.json fixture"
+          fi
 
       - name: Run Waves 17, 20-34 & Phase 3 Robolectric suites
         run: >
@@ -140,6 +190,20 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare google-services.json (CI secret or deterministic fixture)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Provisioned app/google-services.json from repository secret"
+          else
+            cp ci/google-services.ci.json app/google-services.json
+            echo "Provisioned app/google-services.json from ci/google-services.ci.json fixture"
+          fi
 
       - name: Run DevenFilesystemDurabilityInstrumentedTest on API ${{ matrix.api-level }}
         uses: reactivecircus/android-emulator-runner@v2

@@ -906,7 +906,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.openai.chatgpt:id/send_button",
                 responseContainerSelector = "com.openai.chatgpt:id/assistant_message_text",
                 generatingIndicatorText = "Stop generating",
-                selectorConfidence = 98,
+                selectorConfidence = 45,
                 specialtySummaryFa = "معماری سیستم، استدلال کلان و طراحی راه‌حل‌های چندوجهی",
                 specialtySummaryEn = "System architecture, macro reasoning & multi-modal problem solving"
             ),
@@ -922,7 +922,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.anthropic.claude:id/send_message_button",
                 responseContainerSelector = "com.anthropic.claude:id/claude_response_container",
                 generatingIndicatorText = "Stop",
-                selectorConfidence = 98,
+                selectorConfidence = 45,
                 specialtySummaryFa = "مهندسی کد تمیز، بازآرایی معماری و نوشتن پرامپت‌های دقیق",
                 specialtySummaryEn = "Clean code engineering, architectural refactoring & precise specs"
             ),
@@ -938,7 +938,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.google.android.apps.bard:id/send_button",
                 responseContainerSelector = "com.google.android.apps.bard:id/model_response_text",
                 generatingIndicatorText = "Stop",
-                selectorConfidence = 99,
+                selectorConfidence = 45,
                 specialtySummaryFa = "سنتز نهایی شورا، تحلیل پنجره زمینه بزرگ و هماهنگی اکوسیستم",
                 specialtySummaryEn = "Final Council synthesis, long-context analysis & ecosystem orchestration"
             ),
@@ -954,7 +954,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.google.android.apps.notebooklm:id/submit_query",
                 responseContainerSelector = "com.google.android.apps.notebooklm:id/grounded_answer",
                 generatingIndicatorText = "Thinking",
-                selectorConfidence = 95,
+                selectorConfidence = 45,
                 specialtySummaryFa = "پژوهش مستند، استناددهی دقیق روی منابع پروژه و تولید پادکست تحلیلی",
                 specialtySummaryEn = "Source-grounded research, citation verification & Audio Overview synthesis"
             ),
@@ -970,7 +970,7 @@ object AccessibilityController {
                 sendButtonSelector = "ai.perplexity.app.android:id/submit_button",
                 responseContainerSelector = "ai.perplexity.app.android:id/answer_markdown",
                 generatingIndicatorText = "Searching",
-                selectorConfidence = 97,
+                selectorConfidence = 45,
                 specialtySummaryFa = "جستجوی عمیق وب، راستی‌آزمایی کتابخانه‌ها و کشف مستندات به‌روز",
                 specialtySummaryEn = "Deep live web research, library verification & up-to-date citations"
             ),
@@ -986,7 +986,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.deepseek.chat:id/chat_send_btn",
                 responseContainerSelector = "com.deepseek.chat:id/reasoning_and_answer_view",
                 generatingIndicatorText = "Thinking...",
-                selectorConfidence = 96,
+                selectorConfidence = 45,
                 specialtySummaryFa = "استدلال زنجیره‌ای عمیق (Chain-of-Thought)، بهینه‌سازی الگوریتم و کشف باگ",
                 specialtySummaryEn = "Deep Chain-of-Thought reasoning, algorithmic optimization & root-cause debug"
             ),
@@ -1002,7 +1002,7 @@ object AccessibilityController {
                 sendButtonSelector = "com.microsoft.copilot:id/composer_send_button",
                 responseContainerSelector = "com.microsoft.copilot:id/response_text_view",
                 generatingIndicatorText = "Responding",
-                selectorConfidence = 95,
+                selectorConfidence = 45,
                 specialtySummaryFa = "مقایسه الگوهای سازمانی، یکپارچگی ابزارهای مهندسی و استراتژی محصول",
                 specialtySummaryEn = "Enterprise architecture patterns, workflow tooling & product strategy"
             ),
@@ -1018,7 +1018,7 @@ object AccessibilityController {
                 sendButtonSelector = "ai.x.grok:id/grok_send_button",
                 responseContainerSelector = "ai.x.grok:id/grok_message_body",
                 generatingIndicatorText = "Thinking",
-                selectorConfidence = 95,
+                selectorConfidence = 45,
                 specialtySummaryFa = "نقد بی‌رحمانه (Red-Teaming)، به چالش کشیدن فرضیات و کشف نقاط شکست",
                 specialtySummaryEn = "Unfiltered Red-Team critique, challenging assumptions & edge-case stress testing"
             ),
@@ -1034,7 +1034,7 @@ object AccessibilityController {
                 sendButtonSelector = "ai.qwenlm.chat.android:id/btn_send",
                 responseContainerSelector = "ai.qwenlm.chat.android:id/tv_markdown_content",
                 generatingIndicatorText = "Generating",
-                selectorConfidence = 94,
+                selectorConfidence = 45,
                 specialtySummaryFa = "تحلیل کد چندزبانه، ممیزی امنیتی و سنتز قراردادهای داده",
                 specialtySummaryEn = "Multilingual code synthesis, security auditing & data contract validation"
             ),

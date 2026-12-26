@@ -383,30 +383,58 @@ $taskChecklistBlock
             lastSnapshotError = com.example.core.UnifiedAgentRuntime.lastSnapshotError?.trim()?.takeIf { it.isNotEmpty() },
             vaultWriteWarning = vaultWarning,
             notebookLmWriteWarning = notebookWarning,
-            lastSuccessfulFlushAtMs = DevenPersistenceManager.lastSuccessfulFlushAtMs
+            lastSuccessfulFlushAtMs = maxOf(
+                DevenPersistenceManager.lastSuccessfulFlushAtMs,
+                DevenPersistenceManager.loadLastSuccessfulFlushAtMs()
+            ),
+            lastSuccessfulSnapshotPersistAtMs = maxOf(
+                com.example.core.UnifiedAgentRuntime.lastSuccessfulSnapshotPersistAtMs,
+                DevenPersistenceManager.loadLastSuccessfulSnapshotPersistAtMs()
+            ),
+            pendingDebouncedWritesCount = DevenPersistenceManager.pendingWriteCount()
         )
     }
 
     fun flushPendingPersistenceNow() {
-        if (com.example.core.UnifiedAgentRuntime.hasPendingSnapshot()) {
+        val snapshotWasDirty = com.example.core.UnifiedAgentRuntime.hasPendingSnapshot()
+        val snapshotFlushed = if (snapshotWasDirty) {
             com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        } else {
+            false
         }
-        DevenPersistenceManager.flushPendingWritesNow()
+        val flushOutcome = DevenPersistenceManager.flushPendingWritesDetailed()
         val health = getPersistenceHealthSnapshot()
         vm._persistenceHealth.value = health
         _uiState.update { state ->
             state.copy(
-                lastStatusBanner = if (health.hasAnyIssue) {
-                    if (state.isPersian) {
-                        "هشدار: برخی عملیات ذخیره هنوز تکمیل نشده یا با خطا مواجه شدند؛ جزئیات در تنظیمات قابل مشاهده است."
-                    } else {
-                        "Warning: some writes are still pending or failed; check Settings for details."
+                lastStatusBanner = when {
+                    health.hasAnyIssue || flushOutcome.failedCount > 0 || (snapshotWasDirty && !snapshotFlushed) -> {
+                        if (state.isPersian) {
+                            "هشدار: برخی عملیات ذخیره هنوز تکمیل نشده یا با خطا مواجه شدند؛ جزئیات در تنظیمات قابل مشاهده است."
+                        } else {
+                            "Warning: some writes are still pending or failed; check Settings for details."
+                        }
                     }
-                } else {
-                    if (state.isPersian) {
-                        "تمام تغییرات معلق با موفقیت روی حافظه ذخیره شدند."
-                    } else {
-                        "All pending workspace changes flushed to storage."
+                    flushOutcome.remainingPendingCount > 0 -> {
+                        if (state.isPersian) {
+                            "تغییرات قبلی ذخیره شدند، اما ${flushOutcome.remainingPendingCount} عملیات جدیدتر هنوز در صف ذخیره است."
+                        } else {
+                            "Earlier writes flushed, but ${flushOutcome.remainingPendingCount} newer write(s) remain pending."
+                        }
+                    }
+                    flushOutcome.isNoOp && !snapshotWasDirty -> {
+                        if (state.isPersian) {
+                            "تغییر معلقی در صف ذخیره وجود نداشت."
+                        } else {
+                            "No pending writes to flush."
+                        }
+                    }
+                    else -> {
+                        if (state.isPersian) {
+                            "تمام تغییرات معلق با موفقیت روی حافظه ذخیره شدند."
+                        } else {
+                            "All pending workspace changes flushed to storage."
+                        }
                     }
                 }
             )

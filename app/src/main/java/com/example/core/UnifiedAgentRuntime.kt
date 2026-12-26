@@ -243,6 +243,10 @@ object UnifiedAgentRuntime {
         private set
 
     @Volatile
+    var lastSuccessfulSnapshotPersistAtMs: Long = 0L
+        private set
+
+    @Volatile
     private var snapshotRetryAttempt: Int = 0
 
     @Volatile
@@ -400,6 +404,7 @@ object UnifiedAgentRuntime {
                     snapshotRetryAttempt = 0
                     lastSnapshotError = null
                     lastSnapshotPersistStatus = SnapshotPersistStatus.PERSISTED
+                    lastSuccessfulSnapshotPersistAtMs = System.currentTimeMillis()
                     if (snapshotVersion.get() <= lastPersistedVersion) {
                         cancelScheduledSnapshotLocked()
                         snapshotDirty.set(false)
@@ -1291,6 +1296,7 @@ object UnifiedAgentRuntime {
             snapshotRetryAttempt = 0
             lastSnapshotError = null
             lastSnapshotPersistStatus = null
+            lastSuccessfulSnapshotPersistAtMs = 0L
             snapshotRetryBackoffOverrideMs = null
             snapshotVersion.set(0L)
             lastPersistedVersion = 0L

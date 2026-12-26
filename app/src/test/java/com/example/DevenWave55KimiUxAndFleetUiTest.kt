@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import com.example.automation.AccessibilityController
 import com.example.automation.TeachModeRegistry
@@ -93,7 +94,9 @@ class DevenWave55KimiUxAndFleetUiTest {
         composeRule.onNodeWithTag("fleet_search_input").performTextInput("kimi")
         composeRule.onNodeWithTag("fleet_reset_filters_inline_button").assertIsDisplayed()
 
-        // Verify honest Unverified selector badge and lowered confidence on Kimi card.
+        // Scroll the LazyColumn to Kimi and verify honest Unverified selector badge and lowered confidence.
+        composeRule.onNodeWithTag("installed_ai_apps_fleet_list")
+            .performScrollToKey("app_kimi")
         composeRule.onNodeWithTag("unverified_selector_badge_app_kimi")
             .performScrollTo()
             .assertIsDisplayed()
@@ -118,6 +121,8 @@ class DevenWave55KimiUxAndFleetUiTest {
     @Test
     fun settingsDialog_showsHonestLastSuccessfulFlushTimestamp() {
         val flushedMsState = androidx.compose.runtime.mutableLongStateOf(0L)
+        val snapshotMsState = androidx.compose.runtime.mutableLongStateOf(0L)
+        val pendingCountState = androidx.compose.runtime.mutableIntStateOf(2)
         composeRule.setContent {
             DevoidNexusTheme(isPersian = false, isDarkTheme = true) {
                 DevenUnifiedSettingsDialog(
@@ -133,17 +138,24 @@ class DevenWave55KimiUxAndFleetUiTest {
                         projectsCount = 0,
                         totalTasksCount = 0,
                         recordedSkillsCount = 0,
-                        pendingWritesCount = 0,
+                        pendingWritesCount = pendingCountState.intValue,
                         cacheSizeKb = 0
                     ),
-                    persistenceHealth = PersistenceHealthSnapshot(lastSuccessfulFlushAtMs = flushedMsState.longValue),
+                    persistenceHealth = PersistenceHealthSnapshot(
+                        lastSuccessfulFlushAtMs = flushedMsState.longValue,
+                        lastSuccessfulSnapshotPersistAtMs = snapshotMsState.longValue,
+                        pendingDebouncedWritesCount = pendingCountState.intValue
+                    ),
                     onToggleTheme = {},
                     onToggleLanguage = {},
                     onToggleProMode = {},
                     onSelectAiResponseStyle = {},
                     onTriggerCloudSync = {},
                     onOpenCloudStatusCenter = {},
-                    onFlushWrites = { flushedMsState.longValue = 1_700_000_000_000L },
+                    onFlushWrites = {
+                        flushedMsState.longValue = 1_700_000_000_000L
+                        pendingCountState.intValue = 0
+                    },
                     onClearTempCache = {},
                     onDismiss = {}
                 )
@@ -153,12 +165,23 @@ class DevenWave55KimiUxAndFleetUiTest {
         composeRule.onNodeWithTag("settings_last_flush_text")
             .performScrollTo()
             .assertIsDisplayed()
-            .assertTextContains("Not flushed yet", substring = true)
+            .assertTextContains("Not flushed yet (pending: 2)", substring = true)
+
+        composeRule.onNodeWithTag("settings_last_snapshot_persist_text")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Not persisted yet", substring = true)
 
         composeRule.onNodeWithTag("settings_flush_writes_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("settings_last_flush_text")
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("Last successful flush:", substring = true)
+
+        // Runtime snapshot persist timestamp must remain independently unset.
+        composeRule.onNodeWithTag("settings_last_snapshot_persist_text")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Not persisted yet", substring = true)
     }
 }

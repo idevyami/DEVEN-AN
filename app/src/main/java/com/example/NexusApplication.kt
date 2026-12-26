@@ -38,6 +38,9 @@ class NexusApplication : Application() {
                 )
             )
             DevenPersistenceManager.saveRuntimeSnapshotJsonWithAck(json, version) { ok, err ->
+                if (ok) {
+                    DevenPersistenceManager.saveLastSuccessfulSnapshotPersistAtMs(System.currentTimeMillis())
+                }
                 onComplete(
                     com.example.core.SnapshotPersistOutcome(
                         status = if (ok) {

@@ -124,9 +124,9 @@ data class TeachModeAppSignature(
     val completionReadyIndicators: List<String>,
     val stabilityWindowMs: Long = 1800L,
     // Metadata
-    val confidencePercent: Int = 98,
+    val confidencePercent: Int = 45,
     val isUserCalibrated: Boolean = false,
-    val lastVerifiedTimestamp: String = "Default Verified"
+    val lastVerifiedTimestamp: String = "Unverified Estimate"
 )
 
 data class TeachSignatureVerificationReport(
@@ -188,7 +188,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Stop generating", "Stop", "Thinking"),
             completionReadyIndicators = listOf("Copy", "Regenerate", "Good response", "Read aloud"),
             stabilityWindowMs = 1800L,
-            confidencePercent = 98
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_claude" to TeachModeAppSignature(
             appId = "app_claude",
@@ -217,7 +219,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Stop", "Thinking", "Writing"),
             completionReadyIndicators = listOf("Copy", "Retry", "Claude can make mistakes"),
             stabilityWindowMs = 1900L,
-            confidencePercent = 98
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_gemini" to TeachModeAppSignature(
             appId = "app_gemini",
@@ -246,7 +250,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Stop", "Stop response", "Thinking"),
             completionReadyIndicators = listOf("Copy", "Share", "Google it", "Double-check response"),
             stabilityWindowMs = 1700L,
-            confidencePercent = 99
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_notebooklm" to TeachModeAppSignature(
             appId = "app_notebooklm",
@@ -273,7 +279,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Thinking", "Reading sources", "Generating"),
             completionReadyIndicators = listOf("Save to note", "Copy", "Citations"),
             stabilityWindowMs = 2100L,
-            confidencePercent = 96
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_perplexity" to TeachModeAppSignature(
             appId = "app_perplexity",
@@ -301,7 +309,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Searching", "Reading sources", "Thinking", "Stop"),
             completionReadyIndicators = listOf("Sources", "Related", "Copy", "Share"),
             stabilityWindowMs = 2000L,
-            confidencePercent = 97
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_deepseek" to TeachModeAppSignature(
             appId = "app_deepseek",
@@ -330,7 +340,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Thinking...", "DeepThink (R1)", "Stop", "Generating"),
             completionReadyIndicators = listOf("Thought for", "Copy", "Regenerate"),
             stabilityWindowMs = 2400L,
-            confidencePercent = 97
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_copilot" to TeachModeAppSignature(
             appId = "app_copilot",
@@ -357,7 +369,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Responding", "Stop responding", "Thinking"),
             completionReadyIndicators = listOf("Copy", "Share", "Learn more"),
             stabilityWindowMs = 1900L,
-            confidencePercent = 95
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_grok" to TeachModeAppSignature(
             appId = "app_grok",
@@ -385,7 +399,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Thinking", "Analyzing", "Stop"),
             completionReadyIndicators = listOf("Copy", "Share", "Regenerate"),
             stabilityWindowMs = 2000L,
-            confidencePercent = 96
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_qwen" to TeachModeAppSignature(
             appId = "app_qwen",
@@ -412,7 +428,9 @@ object TeachModeRegistry {
             generatingBusyIndicators = listOf("Generating", "Thinking", "Stop"),
             completionReadyIndicators = listOf("Copy", "Regenerate"),
             stabilityWindowMs = 1900L,
-            confidencePercent = 95
+            confidencePercent = 45,
+            isUserCalibrated = false,
+            lastVerifiedTimestamp = "Unverified Estimate"
         ),
         "app_kimi" to TeachModeAppSignature(
             appId = "app_kimi",
@@ -558,7 +576,7 @@ object TeachModeRegistry {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove("$KEY_PREFIX$appId")
-                .apply()
+                .commit()
         } catch (e: Exception) {
             Log.w("TeachModeRegistry", "Failed to reset signature for $appId", e)
         }

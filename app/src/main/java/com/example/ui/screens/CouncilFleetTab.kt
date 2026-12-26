@@ -35,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -80,7 +81,8 @@ import com.example.viewmodel.MainViewModel
 internal enum class FleetFilterMode {
     ALL,
     INSTALLED,
-    ACTIVE_IN_COUNCIL
+    ACTIVE_IN_COUNCIL,
+    UNCALIBRATED
 }
 
 internal fun filterInstalledAiApps(
@@ -94,6 +96,7 @@ internal fun filterInstalledAiApps(
             FleetFilterMode.ALL -> true
             FleetFilterMode.INSTALLED -> app.isInstalledOnDevice
             FleetFilterMode.ACTIVE_IN_COUNCIL -> app.isEnabledInCouncil
+            FleetFilterMode.UNCALIBRATED -> !TeachModeRegistry.getSignatureForApp(app).isUserCalibrated
         }
         val matchesQuery = cleanQuery.isEmpty() ||
             app.name.lowercase().contains(cleanQuery) ||
@@ -128,25 +131,96 @@ internal fun CouncilFleetTab(
     val activeCount = remember(state.installedAiApps) {
         state.installedAiApps.count { it.isEnabledInCouncil }
     }
+    val calibratedCount = remember(state.installedAiApps) {
+        state.installedAiApps.count { TeachModeRegistry.getSignatureForApp(it).isUserCalibrated }
+    }
+    val uncalibratedCount = (state.installedAiApps.size - calibratedCount).coerceAtLeast(0)
+    val calibrationProgress = if (state.installedAiApps.isEmpty()) 0f else {
+        calibratedCount.toFloat() / state.installedAiApps.size.toFloat()
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("installed_ai_apps_fleet_list"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            VoidemSectionHeader(
-                title = if (isPersian) {
-                    "ناوگان اپ‌های هوش مصنوعی گوشی (${state.installedAiApps.size} اپ فعال + سفارشی)"
-                } else {
-                    "INSTALLED AI APPLICATIONS FLEET (${state.installedAiApps.size} PROFILES)"
-                },
-                icon = Icons.Default.SmartToy,
-                badgeText = "${filteredApps.size}/${state.installedAiApps.size}",
-                accentColor = VoidemSecondaryAccent
-            )
+            val progressAccent = if (uncalibratedCount == 0 && state.installedAiApps.isNotEmpty()) {
+                VoidemSuccess
+            } else {
+                VoidemWarning
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VoidemSectionHeader(
+                    title = if (isPersian) {
+                        "ناوگان اپ‌های هوش مصنوعی گوشی (${state.installedAiApps.size} اپ فعال + سفارشی)"
+                    } else {
+                        "INSTALLED AI APPLICATIONS FLEET (${state.installedAiApps.size} PROFILES)"
+                    },
+                    icon = Icons.Default.SmartToy,
+                    badgeText = "${filteredApps.size}/${state.installedAiApps.size}",
+                    accentColor = VoidemSecondaryAccent
+                )
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("fleet_calibration_progress_card"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = progressAccent.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, progressAccent.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isPersian) {
+                                    "پیشرفت کالیبراسیون"
+                                } else {
+                                    "Selector Calibration"
+                                },
+                                color = VoidemPrimaryText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isPersian) {
+                                    "$calibratedCount از ${state.installedAiApps.size} کالیبره‌شده"
+                                } else {
+                                    "$calibratedCount / ${state.installedAiApps.size} calibrated"
+                                },
+                                color = progressAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MonoFontFamily,
+                                modifier = Modifier.testTag("fleet_calibration_counter_text")
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { calibrationProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = progressAccent,
+                            trackColor = VoidemBorderSubtle
+                        )
+                    }
+                }
+            }
         }
 
         item {
@@ -198,73 +272,104 @@ internal fun CouncilFleetTab(
                     }
                 )
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilterChip(
-                        selected = filterMode == FleetFilterMode.ALL,
-                        onClick = { filterMode = FleetFilterMode.ALL },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("fleet_filter_all"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VoidemPrimaryAccent.copy(alpha = 0.2f),
-                            selectedLabelColor = VoidemPrimaryAccent
-                        ),
-                        label = {
-                            Text(
-                                text = if (isPersian) "همه (${state.installedAiApps.size})" else "All (${state.installedAiApps.size})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
-                    FilterChip(
-                        selected = filterMode == FleetFilterMode.INSTALLED,
-                        onClick = { filterMode = FleetFilterMode.INSTALLED },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("fleet_filter_installed"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VoidemSuccess.copy(alpha = 0.2f),
-                            selectedLabelColor = VoidemSuccess
-                        ),
-                        label = {
-                            Text(
-                                text = if (isPersian) "نصب‌شده ($installedCount)" else "Installed ($installedCount)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
-                    FilterChip(
-                        selected = filterMode == FleetFilterMode.ACTIVE_IN_COUNCIL,
-                        onClick = { filterMode = FleetFilterMode.ACTIVE_IN_COUNCIL },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("fleet_filter_active"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VoidemSecondaryAccent.copy(alpha = 0.2f),
-                            selectedLabelColor = VoidemSecondaryAccent
-                        ),
-                        label = {
-                            Text(
-                                text = if (isPersian) "فعال ($activeCount)" else "Active ($activeCount)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = filterMode == FleetFilterMode.ALL,
+                            onClick = { filterMode = FleetFilterMode.ALL },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("fleet_filter_all"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VoidemPrimaryAccent.copy(alpha = 0.2f),
+                                selectedLabelColor = VoidemPrimaryAccent
+                            ),
+                            label = {
+                                Text(
+                                    text = if (isPersian) "همه (${state.installedAiApps.size})" else "All (${state.installedAiApps.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = filterMode == FleetFilterMode.INSTALLED,
+                            onClick = { filterMode = FleetFilterMode.INSTALLED },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("fleet_filter_installed"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VoidemSuccess.copy(alpha = 0.2f),
+                                selectedLabelColor = VoidemSuccess
+                            ),
+                            label = {
+                                Text(
+                                    text = if (isPersian) "نصب‌شده ($installedCount)" else "Installed ($installedCount)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = filterMode == FleetFilterMode.ACTIVE_IN_COUNCIL,
+                            onClick = { filterMode = FleetFilterMode.ACTIVE_IN_COUNCIL },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("fleet_filter_active"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VoidemSecondaryAccent.copy(alpha = 0.2f),
+                                selectedLabelColor = VoidemSecondaryAccent
+                            ),
+                            label = {
+                                Text(
+                                    text = if (isPersian) "فعال ($activeCount)" else "Active ($activeCount)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = filterMode == FleetFilterMode.UNCALIBRATED,
+                            onClick = { filterMode = FleetFilterMode.UNCALIBRATED },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("fleet_filter_uncalibrated"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VoidemWarning.copy(alpha = 0.2f),
+                                selectedLabelColor = VoidemWarning
+                            ),
+                            label = {
+                                Text(
+                                    text = if (isPersian) "کالیبره‌نشده ($uncalibratedCount)" else "Uncalibrated ($uncalibratedCount)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
                 }
                 if (searchQuery.isNotBlank() || filterMode != FleetFilterMode.ALL) {
                     Row(
@@ -619,7 +724,6 @@ internal fun InstalledAiAppCard(
 
             if (app.id == "app_kimi") {
                 val useIntlDomain = app.webFallbackUrl.contains("kimi.ai", ignoreCase = true)
-                val kimiCalibrated = selectorSignature.isUserCalibrated
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -671,37 +775,44 @@ internal fun InstalledAiAppCard(
                         }
                     )
                 }
-                if (!kimiCalibrated) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = onOpenInTeachMode,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("kimi_calibrate_teach_button"),
-                        border = BorderStroke(1.dp, VoidemWarning),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Build,
-                            contentDescription = if (isPersian) "کالیبراسیون Kimi" else "Calibrate Kimi",
-                            tint = VoidemWarning,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isPersian) {
-                                "کالیبراسیون سریع Teach Mode برای Kimi"
-                            } else {
-                                "Calibrate Kimi selectors in Teach Mode"
-                            },
-                            color = VoidemWarning,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+            }
+
+            if (!selectorSignature.isUserCalibrated) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val calibrateTag = if (app.id == "app_kimi") {
+                    "kimi_calibrate_teach_button"
+                } else {
+                    "calibrate_teach_button_${app.id}"
+                }
+                OutlinedButton(
+                    onClick = onOpenInTeachMode,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag(calibrateTag),
+                    border = BorderStroke(1.dp, VoidemWarning),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Build,
+                        contentDescription = if (isPersian) "کالیبراسیون ${app.name}" else "Calibrate ${app.name}",
+                        tint = VoidemWarning,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isPersian) {
+                            "کالیبراسیون سریع Teach Mode برای ${app.name}"
+                        } else {
+                            "Calibrate ${app.name} selectors in Teach Mode"
+                        },
+                        color = VoidemWarning,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -751,25 +862,29 @@ internal fun InstalledAiAppCard(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onOpenInTeachMode,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    border = BorderStroke(1.dp, VoidemWarning),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Build,
-                        contentDescription = if (isPersian) "آموزش" else "Teach",
-                        tint = VoidemWarning,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Teach",
-                        color = VoidemWarning,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (selectorSignature.isUserCalibrated) {
+                    OutlinedButton(
+                        onClick = onOpenInTeachMode,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("teach_app_button_${app.id}"),
+                        border = BorderStroke(1.dp, VoidemWarning),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Build,
+                            contentDescription = if (isPersian) "آموزش" else "Teach",
+                            tint = VoidemWarning,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isPersian) "آموزش" else "Teach",
+                            color = VoidemWarning,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 Button(

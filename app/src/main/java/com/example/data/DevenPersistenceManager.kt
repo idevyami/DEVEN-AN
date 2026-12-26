@@ -223,6 +223,8 @@ object DevenPersistenceManager {
     private const val KEY_PREF_DEV_DIAGNOSTICS = "pref_is_developer_diagnostics_enabled"
     private const val KEY_PREF_A11Y_DISCLOSURE = "pref_accessibility_disclosure_accepted"
     private const val KEY_PREF_KIMI_USE_INTL_DOMAIN = "pref_kimi_use_intl_domain"
+    private const val KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS = "pref_last_successful_flush_ms"
+    private const val KEY_PREF_LAST_SNAPSHOT_PERSIST_MS = "pref_last_snapshot_persist_ms"
     private const val KEY_SAVED_HISTORY_ARCHIVE_JSON = "saved_wave19_history_archive_json"
     private const val KEY_SAVED_TASK_REMINDERS_JSON = "saved_wave19_task_reminders_json"
     private const val KEY_PREF_DISPLAY_DENSITY = "pref_wave19_display_density"
@@ -271,11 +273,32 @@ object DevenPersistenceManager {
     @Volatile
     var asyncDebounceEnabled: Boolean = true
 
+    data class FlushWriteOutcome(
+        val attemptedCount: Int,
+        val succeededCount: Int,
+        val failedCount: Int,
+        val remainingPendingCount: Int
+    ) {
+        val isNoOp: Boolean get() = attemptedCount == 0
+        val isFullSuccess: Boolean get() = attemptedCount > 0 && failedCount == 0 && remainingPendingCount == 0
+        val isPartialFailure: Boolean get() = succeededCount > 0 && failedCount > 0
+    }
+
+    private enum class KeyFlushResult {
+        NO_OP,
+        SUCCEEDED,
+        FAILED
+    }
+
     fun pendingWriteCount(): Int = pendingWriteActions.size
 
     fun lastWriteErrorForKey(key: String): String? = lastWriteErrorByKey[key]
 
     fun lastFailedWriteKeys(): Set<String> = lastWriteErrorByKey.keys.toSet()
+
+    internal fun enqueuePendingWriteForTest(key: String, writeAction: () -> Unit) {
+        enqueueDebouncedWrite(key = key, forceAsync = true, writeAction = writeAction)
+    }
 
     private fun enqueueDebouncedWrite(
         key: String,
@@ -380,22 +403,45 @@ object DevenPersistenceManager {
     }
 
     /**
-     * Immediately drains and executes all coalesced debounced persistence writes.
-     * Note: draining executes queued actions synchronously; check [lastWriteErrorForKey] or
-     * per-write acknowledgement callbacks to confirm durable success rather than assuming it.
+     * Immediately drains and executes all coalesced debounced persistence writes,
+     * returning a truthful [FlushWriteOutcome] distinguishing no-ops, failures, partial
+     * failures, and newer concurrent writes queued during the flush.
      */
-    fun flushPendingWritesNow() {
+    fun flushPendingWritesDetailed(): FlushWriteOutcome {
         val keys = synchronized(queueLock) { pendingWriteActions.keys.toList() }
-        var allSucceeded = true
+        var attempted = 0
+        var succeeded = 0
+        var failed = 0
         keys.forEach { key ->
-            if (!flushPendingWriteForKey(key)) {
-                allSucceeded = false
+            when (flushPendingWriteForKey(key)) {
+                KeyFlushResult.NO_OP -> Unit
+                KeyFlushResult.SUCCEEDED -> {
+                    attempted++
+                    succeeded++
+                }
+                KeyFlushResult.FAILED -> {
+                    attempted++
+                    failed++
+                }
             }
         }
-        if (allSucceeded && lastWriteErrorByKey.isEmpty()) {
-            lastSuccessfulFlushAtMs = System.currentTimeMillis()
+        val remaining = synchronized(queueLock) { pendingWriteActions.size }
+        if (attempted > 0 && failed == 0 && remaining == 0 && lastWriteErrorByKey.isEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            lastSuccessfulFlushAtMs = nowMs
+            saveLastSuccessfulFlushAtMs(nowMs)
             notifyHealthChanged()
         }
+        return FlushWriteOutcome(
+            attemptedCount = attempted,
+            succeededCount = succeeded,
+            failedCount = failed,
+            remainingPendingCount = remaining
+        )
+    }
+
+    fun flushPendingWritesNow() {
+        flushPendingWritesDetailed()
     }
 
     /**
@@ -433,10 +479,10 @@ object DevenPersistenceManager {
         return future
     }
 
-    private fun flushPendingWriteForKey(key: String): Boolean {
+    private fun flushPendingWriteForKey(key: String): KeyFlushResult {
         val jobToCancel = synchronized(queueLock) { pendingWriteJobs.remove(key) }
         jobToCancel?.cancel()
-        var succeeded = true
+        var result = KeyFlushResult.NO_OP
         synchronized(lockFor(key)) {
             val pending = synchronized(queueLock) {
                 val current = pendingWriteActions.remove(key)
@@ -448,12 +494,13 @@ object DevenPersistenceManager {
             if (pending != null) {
                 runCatching { pending.action() }
                     .onSuccess {
+                        result = KeyFlushResult.SUCCEEDED
                         if (pending.clearErrorOnSuccess && lastWriteErrorByKey.remove(key) != null) {
                             notifyHealthChanged()
                         }
                     }
                     .onFailure { err ->
-                        succeeded = false
+                        result = KeyFlushResult.FAILED
                         val msg = err.message ?: err.javaClass.simpleName
                         lastWriteErrorByKey[key] = msg
                         notifyHealthChanged()
@@ -463,7 +510,7 @@ object DevenPersistenceManager {
                     }
             }
         }
-        return succeeded
+        return result
     }
 
     suspend fun <T> runOnIoDispatcher(block: () -> T): T = withContext(Dispatchers.IO) {
@@ -1358,6 +1405,42 @@ object DevenPersistenceManager {
         }.getOrDefault(false)
     }
 
+    fun saveLastSuccessfulFlushAtMs(timestampMs: Long) {
+        val ctx = appContext() ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, timestampMs.coerceAtLeast(0L))
+                .apply()
+        }
+    }
+
+    fun loadLastSuccessfulFlushAtMs(): Long {
+        val ctx = appContext() ?: return 0L
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .getLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, 0L)
+        }.getOrDefault(0L)
+    }
+
+    fun saveLastSuccessfulSnapshotPersistAtMs(timestampMs: Long) {
+        val ctx = appContext() ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_PREF_LAST_SNAPSHOT_PERSIST_MS, timestampMs.coerceAtLeast(0L))
+                .apply()
+        }
+    }
+
+    fun loadLastSuccessfulSnapshotPersistAtMs(): Long {
+        val ctx = appContext() ?: return 0L
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .getLong(KEY_PREF_LAST_SNAPSHOT_PERSIST_MS, 0L)
+        }.getOrDefault(0L)
+    }
+
     fun estimateLocalStorageStats(
         state: MainUiState,
         recordedSkillsCount: Int
@@ -2201,6 +2284,11 @@ object DevenPersistenceManager {
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
         lastSuccessfulFlushAtMs = 0L
+        appContext()?.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.remove(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS)
+            ?.remove(KEY_PREF_LAST_SNAPSHOT_PERSIST_MS)
+            ?.commit()
         notifyHealthChanged()
     }
 }

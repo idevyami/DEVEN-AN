@@ -14,7 +14,7 @@ Run this checklist on physical devices before shipping a signed release build. R
 ## 2. Persistence Durability & Error Visibility
 - [ ] Edit a note, create a task, and send a console message; force-stop and relaunch — verify all changes survive
 - [ ] Background the app (`onStop()`) during active runtime work or Vault sync; confirm UI stays responsive (no ANR/hang) and relaunch matches persisted snapshot state
-- [ ] Open Settings → Local Storage & Cache; confirm **Flush Disk** updates status honestly and **Clear Cache** preserves saved user data
+- [ ] Open Settings → Local Storage & Cache; confirm **Flush Disk** updates status honestly (no-op reports no pending writes; **Last successful flush** and **Last runtime snapshot** update separately, persist across app restarts, and stay unset on empty/failed writes; pending debounced count appears if newer writes remain queued), **Clear Cache** preserves saved user data, and **Copy Diagnostics** / **Share Report** export a secret-free summary
 - [ ] When a local write fails or a snapshot is pending, confirm the subtle warning dot appears on the top-bar menu icon and the drawer Settings button, the warning card lists a readable reason, inline Vault/NotebookLM banners update live without reopening the screen, and **Retry Failed Writes** resolves or reports the actual outcome
 
 ## 3. Vault & NotebookLM Export Feedback
@@ -29,10 +29,11 @@ Run this checklist on physical devices before shipping a signed release build. R
 - [ ] Trigger a workflow Human Approval Checkpoint; verify **Approve & Continue** and **Reject & Retry** behave as labeled
 
 ## 5. AI Council, Kimi & MCP Boundaries
-- [ ] Open AI Council → Fleet; verify search and **All / Installed / Active** filter chips narrow the 10-app fleet accurately and empty state resets cleanly
+- [ ] Open AI Council → Fleet; verify the **Selector Calibration Progress** bar (`0 / 10 calibrated` initially), search, **All / Installed / Active / Uncalibrated** filter chips, and the inline **Reset Fleet Filters** button narrow and reset the 10-app fleet cleanly
+- [ ] Confirm all **10 built-in AI apps** (including **Kimi**) display **UNVERIFIED • 45%** in both Fleet and Teach Mode prior to real-device calibration, with a one-tap **Calibrate** CTA on every unverified card (and **Reset Kimi Calibration** in Teach Mode once Kimi is calibrated)
 - [ ] On the **Kimi** card, switch between `kimi.com` and `kimi.ai`, force-stop and relaunch, confirm the selected domain persists and fallback deep-link matches it
-- [ ] Tap the one-tap **Calibrate Kimi selectors in Teach Mode** button and confirm Teach Mode opens with Kimi preselected (`com.moonshot.kimichat`)
-- [ ] Verify all chips, toggle pills, and action buttons in Council, Fleet, and Teach Mode feel comfortable to tap (`>= 48dp`)
+- [ ] *(Pending physical device with installed AI APKs)* Tap **Calibrate selectors in Teach Mode** on Kimi and other built-in apps, verify live Accessibility node discovery, prompt injection, response extraction, and generating indicators (incl. `com.moonshot.kimichat`)
+- [ ] Verify all chips, toggle pills, and action buttons in Council, Fleet, Teach Mode, Prompt Studio, Skill Studio, Terminal chips, and Archive search rows feel comfortable to tap (`>= 48dp`)
 - [ ] Run a Council deliberation; confirm messages persist across app restart and error states show actionable banners
 - [ ] Inspect MCP local tools via `UnifiedMcpGateway`; confirm disallowed paths/traversal attempts are rejected cleanly without crashes
 - [ ] Run a quick offline check (airplane mode) to verify graceful error messages instead of hangs or blank screens
@@ -43,6 +44,6 @@ Run this checklist on physical devices before shipping a signed release build. R
 
 ## 7. Automated Verification Companion
 Before tagging a release, ensure GitHub Actions `.github/workflows/android-ci.yml` passes:
-- `Compile & Robolectric Regression Suites` (debug + `androidTest` compile, Waves 35–53, architecture & release-readiness UI tests)
+- `Compile & Robolectric Regression Suites` (CI fixture JSON validation, `google-services.json` from secret or `ci/google-services.ci.json`, debug + `androidTest` compile, Waves 35–57 incl. Wave 54 flush truthfulness, Wave 55–57 Compose UI & RTL tests, architecture & release-readiness UI tests)
 - `Earlier Wave Regression Suites` (Phase 3, Waves 17 & 20–34)
 - `Instrumented Filesystem Tests` on API 24 and API 34 (`DevenFilesystemDurabilityInstrumentedTest`, runs on pushes to `main` too)

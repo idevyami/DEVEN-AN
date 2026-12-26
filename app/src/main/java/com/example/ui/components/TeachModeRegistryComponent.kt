@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.automation.DiscoveredUiNodeCandidate
@@ -806,7 +807,8 @@ fun TeachModeRegistryComponent(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .testTag("teach_reset_calibration_button"),
                     shape = RoundedCornerShape(12.dp),
                     border = if (L.isDarkTheme) BorderStroke(0.5.dp, VoidemWarning.copy(alpha = 0.45f)) else BorderStroke(1.dp, VoidemWarning)
                 ) {
@@ -817,11 +819,19 @@ fun TeachModeRegistryComponent(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
+                    val resetLabel = when {
+                        selectedProfile.id == "app_kimi" && activeSignature.isUserCalibrated -> {
+                            if (isPersian) "بازنشانی کالیبراسیون Kimi" else "Reset Kimi Calibration"
+                        }
+                        else -> if (isPersian) "بازنشانی" else "Reset Default"
+                    }
                     Text(
-                        text = if (isPersian) "بازنشانی" else "Reset Default",
+                        text = resetLabel,
                         color = VoidemWarning,
                         fontSize = 11.sp,
-                        fontFamily = AppFontFamily
+                        fontFamily = AppFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
