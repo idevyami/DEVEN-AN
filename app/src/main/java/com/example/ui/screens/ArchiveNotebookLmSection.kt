@@ -37,7 +37,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -117,7 +120,10 @@ internal fun LazyListScope.archiveNotebookLmStudyItems(
 
     activeBundle?.let { bundle ->
         item {
-            val nlmWriteResult = DevenPersistenceManager.lastNotebookLmWriteResult
+            val healthRevision by DevenPersistenceManager.healthRevision.collectAsStateWithLifecycle()
+            val nlmWriteResult = remember(healthRevision) {
+                DevenPersistenceManager.lastNotebookLmWriteResult
+            }
             val badgeLabel = when {
                 nlmWriteResult == null -> if (isPersian) "آماده" else "Ready"
                 nlmWriteResult.isFullySucceeded -> if (isPersian) "ذخیره‌شده" else "Saved"

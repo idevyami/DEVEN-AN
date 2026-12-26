@@ -55,6 +55,9 @@ jobs:
           --tests "com.example.DevenWave48*"
           --tests "com.example.DevenWave49*"
           --tests "com.example.DevenWave50*"
+          --tests "com.example.DevenWave51*"
+          --tests "com.example.DevenWave52*"
+          --tests "com.example.DevenWave53*"
 
       - name: Upload unit test report on failure
         if: failure()
@@ -113,7 +116,6 @@ jobs:
     name: Instrumented Filesystem Tests (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -149,3 +151,10 @@ jobs:
           script: >
             ./gradlew :app:connectedDebugAndroidTest --no-daemon
             -Pandroid.testInstrumentationRunnerArguments.class=com.example.DevenFilesystemDurabilityInstrumentedTest
+
+      - name: Upload instrumented test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-test-reports-api-${{ matrix.api-level }}
+          path: app/build/reports/androidTests/connected/

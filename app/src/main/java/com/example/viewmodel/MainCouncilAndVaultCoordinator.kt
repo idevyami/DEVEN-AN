@@ -509,6 +509,26 @@ internal class MainCouncilAndVaultCoordinator(
         }
     }
 
+    fun setKimiUseInternationalDomain(useInternational: Boolean) {
+        val targetUrl = if (useInternational) "https://kimi.ai" else "https://www.kimi.com"
+        val persisted = DevenPersistenceManager.saveKimiUseInternationalDomain(useInternational)
+        _uiState.update { state ->
+            val domainLabel = if (useInternational) "kimi.ai" else "kimi.com"
+            state.copy(
+                installedAiApps = state.installedAiApps.map { app ->
+                    if (app.id == "app_kimi") app.copy(webFallbackUrl = targetUrl) else app
+                },
+                lastStatusBanner = if (state.isPersian) {
+                    if (persisted) "دامنه وب Kimi روی $domainLabel ذخیره شد."
+                    else "دامنه وب Kimi روی $domainLabel تغییر کرد (ذخیره محلی ناموفق)."
+                } else {
+                    if (persisted) "Kimi web domain saved to $domainLabel."
+                    else "Kimi web domain switched to $domainLabel (local save failed)."
+                }
+            )
+        }
+    }
+
     fun launchSingleAiAppFromFleet(context: Context, appId: String) {
         val state = _uiState.value
         val app = state.installedAiApps.firstOrNull { it.id == appId } ?: return

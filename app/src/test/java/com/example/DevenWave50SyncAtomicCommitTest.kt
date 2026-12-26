@@ -195,8 +195,12 @@ class DevenWave50SyncAtomicCommitTest {
                 pool.submit {
                     try {
                         gate.await(5, TimeUnit.SECONDS)
-                        DevenPersistenceManager.asyncDebounceEnabled = (ver % 2L == 0L)
-                        DevenPersistenceManager.saveRuntimeSnapshotJsonWithAck("""{"v":$ver}""", ver) { _, _ ->
+                        val useAsyncForCall = (ver % 2L == 0L)
+                        DevenPersistenceManager.saveRuntimeSnapshotJsonWithAck(
+                            rawJson = """{"v":$ver}""",
+                            version = ver,
+                            useAsync = useAsyncForCall
+                        ) { _, _ ->
                             callbacks.incrementAndGet()
                         }
                     } catch (t: Throwable) {

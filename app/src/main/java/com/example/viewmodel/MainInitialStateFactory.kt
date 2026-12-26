@@ -127,7 +127,7 @@ internal object MainInitialStateFactory {
 • الگوی اجراشده: ${mode.titleFa} (${phases.size} مرحله کامل)
 • اپ‌های هوش مصنوعی مشارکت‌کننده: $participatingApps
 • جمع‌بندی معماری و اجرایی:
-  ۱. تفکیک کامل «نقش تخصصی» از «اپلیکیشن اجرایی» برقرار شد؛ هر یک از ۹ اپ (ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen) می‌توانند هر نقشی را بر عهده بگیرند.
+  ۱. تفکیک کامل «نقش تخصصی» از «اپلیکیشن اجرایی» برقرار شد؛ هر یک از ۱۰ اپ (ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen، Kimi) می‌توانند هر نقشی را بر عهده بگیرند.
   ۲. کنترل ترکیبی ۱+۲+۳ (تزریق خودکار AccessibilityService + اجرای نوبتی با کپی هوشمند + موتور هیبریدی) تضمین می‌کند که هیچ مرحله‌ای متوقف نشود.
   ۳. خروجی آماده تبدیل به پرامپت کدنویسی در The Forge و ذخیره در گراف Obsidian و NotebookLM است.
             """.trimIndent()
@@ -253,10 +253,10 @@ internal object MainInitialStateFactory {
             isExecutingBatch = false,
             totalTokensDispatched = 24890,
             averageLatencyMs = 242L,
-            activeDirective = "Orchestrate 9 Installed AI Apps via AccessibilityService, TeachModeRegistry & 7-Phase Council",
+            activeDirective = "Orchestrate 10 Installed AI Apps via AccessibilityService, TeachModeRegistry & 7-Phase Council",
             unifiedSynthesis = """
                 ═══ سنتز یکپارچه شورای هوش مصنوعی DEVEN ═══
-                • ناوگان ۹ اپ هوش مصنوعی گوشی (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen) به همراه TeachModeRegistry فعال شد.
+                • ناوگان ۱۰ اپ هوش مصنوعی گوشی (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi) به همراه TeachModeRegistry فعال شد.
                 • استودیوی پرامپت (The Forge) و پل ارتباطی MCP (The Conduit) آماده کامپایل و تبادل ابزارها هستند.
                 • خزانه حافظه (The Archive) با معماری ۳ لایه، گراف دانشی Obsidian و بسته‌بند منابع NotebookLM همگام‌سازی شد.
             """.trimIndent(),
@@ -462,10 +462,10 @@ tags:
 # DEVEN — Dual-Core AI OS & Agentic OS
 
 > [!abstract] نقشه محتوای مرکزی (Map of Content)
-> **DEVEN** یک سیستم‌عامل دوگانه است که لایه تفکر، شورای ۹ اپ هوش مصنوعی و مهندسی پرامپت (**AI OS**) را با لایه اجرای خودکار، سرویس دسترسی‌پذیری اندروید و پل ارتباطی **MCP** (**Agentic OS**) پیوند می‌دهد.
+> **DEVEN** یک سیستم‌عامل دوگانه است که لایه تفکر، شورای ۱۰ اپ هوش مصنوعی و مهندسی پرامپت (**AI OS**) را با لایه اجرای خودکار، سرویس دسترسی‌پذیری اندروید و پل ارتباطی **MCP** (**Agentic OS**) پیوند می‌دهد.
 
 ## پیوندهای دوطرفه (WikiLinks)
-- [[Multi-App-AI-Council]] — شورای ۷ مرحله‌ای با کنترل اپ‌های ChatGPT، Claude، Gemini، DeepSeek، Perplexity، Grok و Qwen
+- [[Multi-App-AI-Council]] — شورای ۷ مرحله‌ای با کنترل اپ‌های ChatGPT، Claude، Gemini، DeepSeek، Perplexity، Grok، Qwen و Kimi
 - [[Prompt-Forge-Studio]] — کامپایلر پرامپت برای Claude Code و Cursor
 - [[MCP-Conduit-Bridge]] — پروتکل ارتباطی ابزارها و سرورهای خارجی
 - [[NotebookLM-Grounding-Pack]] — بسته‌های مرجع پژوهش و پادکست تحلیلی
@@ -479,14 +479,14 @@ tags:
             id = "obs_multi_app_council",
             title = "Multi-App-AI-Council",
             folder = "01_Knowledge_Graph",
-            tags = listOf("#deven/council", "#accessibility", "#teach-mode", "#9-apps"),
+            tags = listOf("#deven/council", "#accessibility", "#teach-mode", "#10-apps"),
             wikiLinks = listOf("[[DEVEN-Core-Architecture]]", "[[NotebookLM-Grounding-Pack]]"),
             yamlFrontmatter = """
 ---
 id: obs_multi_app_council
 title: "Multi-App-AI-Council"
 type: council-automation-spec
-apps: [ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen]
+apps: [ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi]
 execution_modes: [A11Y_AUTO, ASSISTED_INTENT_CLIP, HYBRID_API]
 ---
             """.trimIndent(),
@@ -579,8 +579,15 @@ checkpoint: "Human Approval Gate"
     )
 
     fun createInitialState(): MainUiState {
-        val defaultApps = AccessibilityController.createDefaultInstalledAiApps()
-        val defaultTopic = "طراحی معماری بدون نقطه شکست برای هماهنگی ۹ اپ هوش مصنوعی گوشی و حافظه ۳ لایه"
+        val kimiWebFallback = if (DevenPersistenceManager.loadKimiUseInternationalDomain()) {
+            "https://kimi.ai"
+        } else {
+            "https://www.kimi.com"
+        }
+        val defaultApps = AccessibilityController.createDefaultInstalledAiApps().map { app ->
+            if (app.id == "app_kimi") app.copy(webFallbackUrl = kimiWebFallback) else app
+        }
+        val defaultTopic = "طراحی معماری بدون نقطه شکست برای هماهنگی ۱۰ اپ هوش مصنوعی گوشی و حافظه ۳ لایه"
         val initialPhases = buildCouncilPhasesForMode(
             mode = CouncilDeliberationMode.DEEP_7_PHASE,
             apps = defaultApps,
@@ -597,11 +604,11 @@ checkpoint: "Human Approval Gate"
         val initialProject = WorkspaceProject(
             id = "proj_deven_core",
             name = "DEVEN • AI & Agentic OS",
-            description = "سیستم‌عامل یکپارچه شورای ۹ اپ هوش مصنوعی گوشی، اتوماسیون Accessibility، استودیوی پرامپت، پل MCP و خزانه Obsidian/NotebookLM",
+            description = "سیستم‌عامل یکپارچه شورای ۱۰ اپ هوش مصنوعی گوشی، اتوماسیون Accessibility، استودیوی پرامپت، پل MCP و خزانه Obsidian/NotebookLM",
             isActive = true,
             memoryCount = 6,
             tasks = listOf(
-                ProjectTask("t1", "راه‌اندازی شورای ۷ مرحله‌ای با پشتیبانی از ۹ اپ هوش مصنوعی گوشی (ChatGPT, Claude, Gemini, DeepSeek, Perplexity, Grok, Qwen, Copilot, NotebookLM)", "COUNCIL", TaskPriority.HIGH, true),
+                ProjectTask("t1", "راه‌اندازی شورای ۷ مرحله‌ای با پشتیبانی از ۱۰ اپ هوش مصنوعی گوشی (ChatGPT, Claude, Gemini, DeepSeek, Perplexity, Grok, Qwen, Kimi, Copilot, NotebookLM)", "COUNCIL", TaskPriority.HIGH, true),
                 ProjectTask("t2", "پیاده‌سازی کامل WorkflowAccessibilityService، AccessibilityController و TeachModeRegistry", "A11Y", TaskPriority.HIGH, true),
                 ProjectTask("t3", "پیاده‌سازی استودیوی مهندسی پرامپت چندایجنتی (The Forge) و پل ارتباطی MCP (The Conduit)", "FORGE", TaskPriority.HIGH, true),
                 ProjectTask("t4", "ساخت خزانه گراف دانشی Obsidian و بسته‌بند منابع NotebookLM (The Archive)", "VAULT", TaskPriority.HIGH, true),
@@ -610,7 +617,7 @@ checkpoint: "Human Approval Gate"
         )
 
         val initialMemories = listOf(
-            KnowledgePack("mem_1", "شورای ۹ اپ هوش مصنوعی و اتوماسیون Accessibility", "کنترل خودکار و هیبریدی اپ‌های ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen در چرخه ۷ مرحله‌ای شورا.", "MULTI-APP COUNCIL", "3.4K tokens", 0.99f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
+            KnowledgePack("mem_1", "شورای ۱۰ اپ هوش مصنوعی و اتوماسیون Accessibility", "کنترل خودکار و هیبریدی اپ‌های ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen و Kimi در چرخه ۷ مرحله‌ای شورا.", "MULTI-APP COUNCIL", "3.4K tokens", 0.99f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
             KnowledgePack("mem_2", "سیستم TeachModeRegistry و تشخیص پایداری پاسخ", "آموزش تعاملی فیلد ورودی، دکمه ارسال و باکس پاسخ برای هر اپ همراه با پایش Stability Window.", "A11Y AUTOMATION", "2.9K tokens", 0.98f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
             KnowledgePack("mem_3", "استاندارد استودیوی پرامپت و MCP Bridge", "تزریق خودکار گره‌های حافظه و اسکیمای ابزارهای MCP به پرامپت‌های Claude Code، Cursor و Windsurf.", "FORGE & MCP", "3.1K tokens", 0.97f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT),
             KnowledgePack("mem_4", "اکوسیستم Obsidian + NotebookLM", "ذخیره‌سازی یادداشت‌ها با YAML Frontmatter و [[WikiLinks]] به همراه بسته‌های مرجع آماده پادکست NotebookLM.", "VAULT & NLM", "3.8K tokens", 0.96f, projectId = initialProject.id, scope = com.example.models.ContextScope.PROJECT)
@@ -705,16 +712,16 @@ checkpoint: "Human Approval Gate"
             channels = listOf(
                 SharedChannel(
                     id = "chan_architecture",
-                    name = "شورای ۹ اپ هوش مصنوعی • Multi-App Council Roundtable",
-                    description = "هم‌اندیشی و کنترل خودکار ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen",
+                    name = "شورای ۱۰ اپ هوش مصنوعی • Multi-App Council Roundtable",
+                    description = "هم‌اندیشی و کنترل خودکار ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen و Kimi",
                     turnPolicy = "7_PHASE_MULTI_APP_DELIBERATION",
-                    participants = listOf("ChatGPT", "Claude", "Gemini", "NotebookLM", "Perplexity", "DeepSeek", "Copilot", "Grok", "Qwen"),
+                    participants = listOf("ChatGPT", "Claude", "Gemini", "NotebookLM", "Perplexity", "DeepSeek", "Copilot", "Grok", "Qwen", "Kimi"),
                     messages = listOf(
                         ChannelMessage(
                             id = "m1",
                             senderName = "AccessibilityController",
                             senderRole = "ANDROID UI AUTOMATION",
-                            content = "پروفایل‌های هر ۹ اپ هوش مصنوعی اصلی (ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen) به همراه TeachModeRegistry بارگذاری شدند.",
+                            content = "پروفایل‌های هر ۱۰ اپ هوش مصنوعی اصلی (ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen و Kimi) به همراه TeachModeRegistry بارگذاری شدند.",
                             timestamp = "20:12:10",
                             isAgent = true,
                             specialty = GeminiSpecialty.ORCHESTRATOR
@@ -793,15 +800,15 @@ checkpoint: "Human Approval Gate"
                     id = "c1",
                     sender = "DEVEN Kernel • AI OS & Agentic OS",
                     content = "تمامی لایه‌های **سیستم‌عامل هوش مصنوعی و عامل‌محور DEVEN** بر اساس معماری اصلی (`EVN_MASTER_DIRECTIVE.md`) فعال و آماده فرماندهی هستند:\n\n" +
-                        "• **شورای ۹ اپ هوش مصنوعی و اتوماسیون گوشی (`AI Council`):** کنترل خودکار و هیبریدی ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen به همراه `Teach Mode`.\n" +
+                        "• **شورای ۱۰ اپ هوش مصنوعی و اتوماسیون گوشی (`AI Council`):** کنترل خودکار و هیبریدی ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen و Kimi به همراه `Teach Mode`.\n" +
                         "• **استودیوی گراف گردش‌کار با دروازه تایید انسانی (`Workflows`):** اجرای مرحله‌به‌مرحله گره‌ها با ایستگاه بازبینی فرمانده (`Human Approval Gate`) و کانال‌های ارتباطی مشترک.\n" +
                         "• **استودیوی پرامپت (`The Forge`)، پل `MCP` (`The Conduit`) و خزانه `Obsidian + NotebookLM` (`The Archive`).**",
                     timestamp = "20:14:00",
                     isUser = false,
-                    actionTitle = "ورود به شورای ۷ مرحله‌ای ۹ اپ هوش مصنوعی و Teach Mode",
-                    actionBadge = "9 AI APPS + WORKFLOWS",
+                    actionTitle = "ورود به شورای ۷ مرحله‌ای ۱۰ اپ هوش مصنوعی و Teach Mode",
+                    actionBadge = "10 AI APPS + WORKFLOWS",
                     codeSnippet = "// Active DEVEN Systems\n" +
-                        "councilFleet = 9 // ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen\n" +
+                        "councilFleet = ${defaultApps.size} // ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi\n" +
                         "workflowGraph = \"6 Executable Nodes + Human Approval Checkpoint\"\n" +
                         "storage = \"3-Tier Hybrid + Obsidian Graph + NotebookLM Grounding\""
                 )
@@ -816,15 +823,15 @@ checkpoint: "Human Approval Gate"
                             id = "c1",
                             sender = "DEVEN Kernel • AI OS & Agentic OS",
                             content = "تمامی لایه‌های **سیستم‌عامل هوش مصنوعی و عامل‌محور DEVEN** بر اساس معماری اصلی (`EVN_MASTER_DIRECTIVE.md`) فعال و آماده فرماندهی هستند:\n\n" +
-                                "• **شورای ۹ اپ هوش مصنوعی و اتوماسیون گوشی (`AI Council`):** کنترل خودکار و هیبریدی ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok و Qwen به همراه `Teach Mode`.\n" +
+                                "• **شورای ۱۰ اپ هوش مصنوعی و اتوماسیون گوشی (`AI Council`):** کنترل خودکار و هیبریدی ChatGPT، Claude، Gemini، NotebookLM، Perplexity، DeepSeek، Copilot، Grok، Qwen و Kimi به همراه `Teach Mode`.\n" +
                                 "• **استودیوی گراف گردش‌کار با دروازه تایید انسانی (`Workflows`):** اجرای مرحله‌به‌مرحله گره‌ها با ایستگاه بازبینی فرمانده (`Human Approval Gate`) و کانال‌های ارتباطی مشترک.\n" +
                                 "• **استودیوی پرامپت (`The Forge`)، پل `MCP` (`The Conduit`) و خزانه `Obsidian + NotebookLM` (`The Archive`).**",
                             timestamp = "20:14:00",
                             isUser = false,
-                            actionTitle = "ورود به شورای ۷ مرحله‌ای ۹ اپ هوش مصنوعی و Teach Mode",
-                            actionBadge = "9 AI APPS + WORKFLOWS",
+                            actionTitle = "ورود به شورای ۷ مرحله‌ای ۱۰ اپ هوش مصنوعی و Teach Mode",
+                            actionBadge = "10 AI APPS + WORKFLOWS",
                             codeSnippet = "// Active DEVEN Systems\n" +
-                                "councilFleet = 9 // ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen\n" +
+                                "councilFleet = ${defaultApps.size} // ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi\n" +
                                 "workflowGraph = \"6 Executable Nodes + Human Approval Checkpoint\"\n" +
                                 "storage = \"3-Tier Hybrid + Obsidian Graph + NotebookLM Grounding\""
                         )
@@ -858,7 +865,7 @@ checkpoint: "Human Approval Gate"
                 activeTargetAppId = defaultApps.first().id,
                 lastInspectorDump = buildDefaultInspectorDump(defaultApps, false),
                 automationLogs = listOf(
-                    "[20:14:00] Initialized 9 CapabilityProfiles (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen).",
+                    "[20:14:00] Initialized ${defaultApps.size} CapabilityProfiles (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi).",
                     "[20:14:01] TeachModeRegistry loaded verified input/send/response selectors.",
                     "[20:14:02] 7-Phase Deep Council converged across all participating AI apps."
                 )
@@ -1037,6 +1044,20 @@ checkpoint: "Human Approval Gate"
                     linkedAppId = "app_qwen",
                     lastProbeMessageFa = "تحلیل کد چندزبانه و ممیزی قراردادهای داده آماده است",
                     lastProbeMessageEn = "Multilingual code synthesis & schema validation active"
+                ),
+                AiProviderRegistryEntry(
+                    id = "prov_kimi",
+                    providerName = "Moonshot Kimi",
+                    company = "Moonshot AI",
+                    supportedModels = listOf("kimi-k2", "kimi-k2-thinking"),
+                    executionContract = ProviderExecutionContractMode.HYBRID_API_AND_A11Y,
+                    statusBadge = "HYBRID 1+2+3 • READY",
+                    isHealthy = true,
+                    avgLatencyMs = 260,
+                    successRatePercent = 96,
+                    linkedAppId = "app_kimi",
+                    lastProbeMessageFa = "تحلیل اسناد طولانی، پژوهش چندوجهی و نمونه‌سازی رابط کاربری آماده است",
+                    lastProbeMessageEn = "Long-context analysis, multimodal research & UI prototyping ready"
                 )
             ),
             sequentialAutopilotState = SequentialAutopilotState(
@@ -1081,12 +1102,12 @@ checkpoint: "Human Approval Gate"
                     workflowOrPhaseId = "teach_registry_v2",
                     agentOrAppId = "TeachModeRegistry",
                     provider = "Android A11Y",
-                    operation = "BIND_9_APP_SIGNATURES",
+                    operation = "BIND_${defaultApps.size}_APP_SIGNATURES",
                     durationMs = 44L,
                     executionOrigin = "REAL_A11Y",
                     resultState = "VERIFIED",
                     confidencePercent = 99,
-                    sanitizedDetail = "Loaded multi-strategy input/send/response selectors for ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok & Qwen."
+                    sanitizedDetail = "Loaded multi-strategy input/send/response selectors for ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen & Kimi."
                 ),
                 StructuredObservabilityEvent(
                     id = "obs_ev_3",
@@ -1287,7 +1308,17 @@ checkpoint: "Human Approval Gate"
                 disclosureMessageEn = "Multi-Provider Diversity Active: 6 distinct providers assigned across 6 specialist roles."
             )
         ).let { baseState ->
+            val distinctSpecialistProviders = baseState.specialistProfiles
+                .map { it.assignedProviderId }
+                .distinct()
+                .size
+            val totalRegistryProviders = baseState.aiProviderRegistry.size
             baseState.copy(
+                boundedCouncilConfig = baseState.boundedCouncilConfig.copy(
+                    activeProviderCount = distinctSpecialistProviders,
+                    disclosureMessageFa = "تنوع چندمدلی فعال: $distinctSpecialistProviders ارائه‌دهنده مستقل از $totalRegistryProviders ارائه‌دهنده ثبت‌شده به ${baseState.specialistProfiles.size} نقش تخصصی شورا اختصاص یافته‌اند.",
+                    disclosureMessageEn = "Multi-Provider Diversity Active: $distinctSpecialistProviders distinct providers (of $totalRegistryProviders registered) across ${baseState.specialistProfiles.size} specialist roles."
+                ),
                 contextSelectionState = DevenPersistenceManager.computeRelevanceContextSelection(
                     memories = baseState.memories,
                     queryFilter = "معماری شورا و حافظه",

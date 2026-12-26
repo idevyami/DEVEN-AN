@@ -260,8 +260,9 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             activeViewModel?.onAppBackgrounded()
         }
-        com.example.core.UnifiedAgentRuntime.flushSnapshot()
-        DevenPersistenceManager.flushPendingWritesNow()
+        DevenPersistenceManager.flushOnLifecycleStopAsync(timeoutMs = 1_500L) {
+            com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        }
     }
 
     override fun onDestroy() {
@@ -329,6 +330,7 @@ fun DevenCommandCenterApp(
     val isSkillRecordingActive by viewModel.isSkillRecordingActive.collectAsStateWithLifecycle()
     val recordedSkills by viewModel.recordedSkills.collectAsStateWithLifecycle()
     val healthSummary by viewModel.unifiedHealthSummary.collectAsStateWithLifecycle()
+    val persistenceHealth by viewModel.persistenceHealth.collectAsStateWithLifecycle()
     val zipBackupReport by viewModel.zipBackupReport.collectAsStateWithLifecycle()
     val nightlyState by viewModel.nightlyMaintenanceState.collectAsStateWithLifecycle()
     val hasCompletedOnboarding by viewModel.hasCompletedOnboarding.collectAsStateWithLifecycle()
@@ -709,18 +711,10 @@ fun DevenCommandCenterApp(
         }
     }
 
-    val topBarPersistenceHealth = remember(
-        state.lastStatusBanner,
-        state.obsidianNotes.size,
-        state.notebookBundles.size,
-        isUnifiedSettingsOpen
-    ) {
-        viewModel.getPersistenceHealthSnapshot()
-    }
-    val hasPersistenceError = topBarPersistenceHealth.failedKeys.isNotEmpty() ||
-        !topBarPersistenceHealth.lastSnapshotError.isNullOrBlank() ||
-        !topBarPersistenceHealth.vaultWriteWarning.isNullOrBlank() ||
-        !topBarPersistenceHealth.notebookLmWriteWarning.isNullOrBlank()
+    val hasPersistenceError = persistenceHealth.failedKeys.isNotEmpty() ||
+        !persistenceHealth.lastSnapshotError.isNullOrBlank() ||
+        !persistenceHealth.vaultWriteWarning.isNullOrBlank() ||
+        !persistenceHealth.notebookLmWriteWarning.isNullOrBlank()
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -746,7 +740,7 @@ fun DevenCommandCenterApp(
                 onOpenOnboardingGuide = { viewModel.selectScreen(AppScreen.HELP_GUIDE_CENTER) },
                 onShareWorkspaceSummary = shareWorkspaceSummary,
                 onOpenUnifiedSettings = { isUnifiedSettingsOpen = true },
-                hasPersistenceWarning = topBarPersistenceHealth.hasAnyIssue,
+                hasPersistenceWarning = persistenceHealth.hasAnyIssue,
                 isPersistenceError = hasPersistenceError
             )
         }
@@ -833,7 +827,7 @@ fun DevenCommandCenterApp(
                                             tint = if (isDrawerOnlyScreenActive) VoidemPrimaryAccent else VoidemPrimaryText,
                                             modifier = Modifier.size(20.dp)
                                         )
-                                        if (topBarPersistenceHealth.hasAnyIssue) {
+                                        if (persistenceHealth.hasAnyIssue) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -1631,14 +1625,6 @@ fun DevenCommandCenterApp(
                         recordedSkills.size
                     ) {
                         viewModel.getLocalStorageStats()
-                    }
-                    val persistenceHealth = remember(
-                        storageStatsRefreshTick,
-                        state.lastStatusBanner,
-                        state.obsidianNotes.size,
-                        state.notebookBundles.size
-                    ) {
-                        viewModel.getPersistenceHealthSnapshot()
                     }
                     DevenUnifiedSettingsDialog(
                         isPersian = state.isPersian,

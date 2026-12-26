@@ -13,9 +13,9 @@ Run this checklist on physical devices before shipping a signed release build. R
 
 ## 2. Persistence Durability & Error Visibility
 - [ ] Edit a note, create a task, and send a console message; force-stop and relaunch — verify all changes survive
-- [ ] Background the app (`onStop()`) during active runtime work; relaunch and verify runtime snapshot state matches
+- [ ] Background the app (`onStop()`) during active runtime work or Vault sync; confirm UI stays responsive (no ANR/hang) and relaunch matches persisted snapshot state
 - [ ] Open Settings → Local Storage & Cache; confirm **Flush Disk** updates status honestly and **Clear Cache** preserves saved user data
-- [ ] When a local write fails or a snapshot is pending, confirm the subtle warning dot appears on the top-bar menu icon and the drawer Settings button, the warning card lists a readable reason, and **Retry Failed Writes** resolves or reports the actual outcome
+- [ ] When a local write fails or a snapshot is pending, confirm the subtle warning dot appears on the top-bar menu icon and the drawer Settings button, the warning card lists a readable reason, inline Vault/NotebookLM banners update live without reopening the screen, and **Retry Failed Writes** resolves or reports the actual outcome
 
 ## 3. Vault & NotebookLM Export Feedback
 - [ ] Create/edit an Obsidian Vault note and confirm no stray `.tmp` files remain under app storage
@@ -28,13 +28,17 @@ Run this checklist on physical devices before shipping a signed release build. R
 - [ ] Confirm rejecting or aborting halts the gated step immediately and never executes it silently
 - [ ] Trigger a workflow Human Approval Checkpoint; verify **Approve & Continue** and **Reject & Retry** behave as labeled
 
-## 5. AI Council & MCP Boundaries
+## 5. AI Council, Kimi & MCP Boundaries
+- [ ] Open AI Council → Fleet; verify search and **All / Installed / Active** filter chips narrow the 10-app fleet accurately and empty state resets cleanly
+- [ ] On the **Kimi** card, switch between `kimi.com` and `kimi.ai`, force-stop and relaunch, confirm the selected domain persists and fallback deep-link matches it
+- [ ] Tap the one-tap **Calibrate Kimi selectors in Teach Mode** button and confirm Teach Mode opens with Kimi preselected (`com.moonshot.kimichat`)
+- [ ] Verify all chips, toggle pills, and action buttons in Council, Fleet, and Teach Mode feel comfortable to tap (`>= 48dp`)
 - [ ] Run a Council deliberation; confirm messages persist across app restart and error states show actionable banners
 - [ ] Inspect MCP local tools; confirm disallowed paths/traversal attempts are rejected cleanly without crashes
 - [ ] Run a quick offline check (airplane mode) to verify graceful error messages instead of hangs or blank screens
 
 ## 6. Automated Verification Companion
 Before tagging a release, ensure GitHub Actions `.github/workflows/android-ci.yml` passes:
-- `Compile & Robolectric Regression Suites` (debug + `androidTest` compile, Waves 35–50, architecture & release-readiness UI tests)
+- `Compile & Robolectric Regression Suites` (debug + `androidTest` compile, Waves 35–52, architecture & release-readiness UI tests)
 - `Earlier Wave Regression Suites` (Phase 3, Waves 17 & 20–34)
-- `Instrumented Filesystem Tests` on API 24 and API 34 (`DevenFilesystemDurabilityInstrumentedTest`)
+- `Instrumented Filesystem Tests` on API 24 and API 34 (`DevenFilesystemDurabilityInstrumentedTest`, runs on pushes to `main` too)

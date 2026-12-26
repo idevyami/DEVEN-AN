@@ -46,10 +46,16 @@ class DevenPhase3RobolectricTest {
     fun teachModeRegistry_resolvesAll9AppsAndVerifiesSignatures() {
         val viewModel = MainViewModel()
         val installedApps = viewModel.uiState.value.installedAiApps
-        assertTrue("Should contain at least 9 default AI app profiles", installedApps.size >= 9)
+        assertTrue("Should contain at least 10 default AI app profiles", installedApps.size >= 10)
+        val kimiProfile = installedApps.first { it.id == "app_kimi" }
+        assertEquals("com.moonshot.kimichat", kimiProfile.packageName)
 
         val signatures = TeachModeRegistry.getAllSignatures(installedApps)
         assertEquals("Every installed AI app should have a mapped TeachMode signature", installedApps.size, signatures.size)
+        assertTrue(
+            "Kimi TeachMode signature must target com.moonshot.kimichat",
+            TeachModeRegistry.getSignatureForApp(kimiProfile).packageName == "com.moonshot.kimichat"
+        )
 
         val chatGptProfile = installedApps.first { it.id == "app_chatgpt" }
         val chatGptSig = TeachModeRegistry.getSignatureForApp(chatGptProfile)
@@ -80,7 +86,11 @@ class DevenPhase3RobolectricTest {
         val viewModel = MainViewModel()
 
         val initialState = viewModel.uiState.value
-        assertEquals("Should have 7 AI providers in registry", 7, initialState.aiProviderRegistry.size)
+        assertEquals("Should have 8 AI providers in registry", 8, initialState.aiProviderRegistry.size)
+        assertTrue(
+            "Provider registry should include Moonshot Kimi linked to app_kimi",
+            initialState.aiProviderRegistry.any { it.id == "prov_kimi" && it.linkedAppId == "app_kimi" }
+        )
         assertTrue("Should have initial observability events", initialState.observabilityEvents.isNotEmpty())
 
         val initialNodeCount = initialState.executableWorkflowNodes.size

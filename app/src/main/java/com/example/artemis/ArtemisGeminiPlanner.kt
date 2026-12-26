@@ -121,7 +121,7 @@ class ArtemisGeminiPlanner : ArtemisActionPlanner {
             appendLine()
             appendLine("RULES:")
             appendLine("1. Prefer CLICK_NODE / TYPE_TEXT using an exact [elementId] from the UI tree when available; use TAP_COORDINATES (xNormalized, yNormalized in 0..1) only for unlabeled visual elements visible in the screenshot.")
-            appendLine("2. To open a known app, use LAUNCH_APP with targetPackageOrApp (e.g. com.openai.chatgpt, com.anthropic.claude, com.google.android.apps.bard, ai.perplexity.app.android, com.deepseek.chat, com.microsoft.copilot, ai.x.grok, ai.qwenlm.chat.android, com.google.android.apps.notebooklm, md.obsidian, settings, browser, clock).")
+            appendLine("2. To open a known app, use LAUNCH_APP with targetPackageOrApp (e.g. com.openai.chatgpt, com.anthropic.claude, com.google.android.apps.bard, ai.perplexity.app.android, com.deepseek.chat, com.microsoft.copilot, ai.x.grok, ai.qwenlm.chat.android, com.moonshot.kimichat, com.google.android.apps.notebooklm, md.obsidian, settings, browser, clock).")
             appendLine("3. Mark riskLevel = SENSITIVE for ANY payment/purchase, delete/uninstall, sending external message/email/post, changing security/permission settings, or entering passwords/OTP codes.")
             appendLine("4. When the user's goal is achieved and any needed text has been read, emit FINISH with a clear summary in extractedResult.")
             appendLine("5. If the goal is genuinely impossible (e.g. app not installed and no web alternative), emit FAIL with an honest explanation in thought.")

@@ -57,6 +57,8 @@ class AndroidArtemisDeviceBridge(
         "copilot" to "com.microsoft.copilot",
         "grok" to "ai.x.grok",
         "qwen" to "ai.qwenlm.chat.android",
+        "kimi" to "com.moonshot.kimichat",
+        "moonshot" to "com.moonshot.kimichat",
         "obsidian" to "md.obsidian"
     )
 

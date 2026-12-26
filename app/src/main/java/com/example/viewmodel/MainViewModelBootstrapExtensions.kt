@@ -311,4 +311,16 @@ private fun MainViewModel.launchReactivePersistenceAndSummaryObservers() {
                 _homeQuickSummary.value = homeQuick
             }
     }
+    viewModelScope.launch {
+        combine(
+            DevenPersistenceManager.healthRevision,
+            UnifiedAgentRuntime.snapshotHealthRevision,
+            _uiState
+        ) { _, _, state ->
+            state.isPersian
+        }
+            .collect {
+                _persistenceHealth.value = wave17Coordinator.getPersistenceHealthSnapshot()
+            }
+    }
 }

@@ -392,6 +392,7 @@ $taskChecklistBlock
         }
         DevenPersistenceManager.flushPendingWritesNow()
         val health = getPersistenceHealthSnapshot()
+        vm._persistenceHealth.value = health
         _uiState.update { state ->
             state.copy(
                 lastStatusBanner = if (health.hasAnyIssue) {
@@ -412,24 +413,35 @@ $taskChecklistBlock
     }
 
     fun retryFailedPersistenceWrites() {
-        val vaultRetry = if (DevenPersistenceManager.lastObsidianVaultWriteResult?.isFullySucceeded == false) {
+        val vaultNeedsRetry = DevenPersistenceManager.lastObsidianVaultWriteResult?.let {
+            !it.isFullySucceeded && it.status != com.example.data.PersistenceWriteStatus.QUEUED
+        } == true
+        val vaultRetry = if (vaultNeedsRetry) {
             DevenPersistenceManager.retryLastFailedVaultWrite()
         } else {
             null
         }
-        val notebookRetry = if (DevenPersistenceManager.lastNotebookLmWriteResult?.isFullySucceeded == false) {
+        val notebookNeedsRetry = DevenPersistenceManager.lastNotebookLmWriteResult?.let {
+            !it.isFullySucceeded && it.status != com.example.data.PersistenceWriteStatus.QUEUED
+        } == true
+        val notebookRetry = if (notebookNeedsRetry) {
             DevenPersistenceManager.retryLastFailedNotebookLmWrite()
         } else {
             null
         }
-        if (com.example.core.UnifiedAgentRuntime.hasPendingSnapshot() ||
+        val snapshotNeedsRetry = com.example.core.UnifiedAgentRuntime.hasPendingSnapshot() ||
             !com.example.core.UnifiedAgentRuntime.lastSnapshotError.isNullOrBlank()
-        ) {
+        val snapshotFlushed = if (snapshotNeedsRetry) {
             com.example.core.UnifiedAgentRuntime.flushSnapshot()
+        } else {
+            false
         }
         DevenPersistenceManager.flushPendingWritesNow()
         val health = getPersistenceHealthSnapshot()
-        val retriedAnyFile = vaultRetry != null || notebookRetry != null
+        vm._persistenceHealth.value = health
+        val retriedAny = (vaultRetry != null) || (notebookRetry != null) || snapshotFlushed
+        val remainingCount = health.failedKeys.size +
+            (if (!health.lastSnapshotError.isNullOrBlank()) 1 else 0)
         _uiState.update { state ->
             val msg = when {
                 !health.hasAnyIssue -> if (state.isPersian) {
@@ -437,15 +449,20 @@ $taskChecklistBlock
                 } else {
                     "Retry succeeded; no active persistence errors remain."
                 }
-                retriedAnyFile -> if (state.isPersian) {
-                    "تلاش مجدد انجام شد اما بخشی از نوشتن‌ها هنوز نیاز به بررسی دارند."
+                vaultRetry?.isFullySucceeded == false || notebookRetry?.isFullySucceeded == false -> if (state.isPersian) {
+                    "تلاش مجدد انجام شد اما ذخیره فایل هنوز ناموفق یا ناقص است ($remainingCount مورد فعال)."
                 } else {
-                    "Retry finished, but some writes still need attention."
+                    "Retry ran, but file persistence is still failing or partial ($remainingCount active issue(s))."
+                }
+                retriedAny -> if (state.isPersian) {
+                    "بخشی از موارد مجدداً ذخیره شدند، اما $remainingCount مورد دیگر نیاز به بررسی یا ذخیره مجدد دارد."
+                } else {
+                    "Some items retried, but $remainingCount issue(s) still require attention or re-saving."
                 }
                 else -> if (state.isPersian) {
-                    "هنوز هشدار ذخیره فعالی وجود دارد؛ جزئیات را در تنظیمات بررسی کنید."
+                    "خطای ذخیره‌ای برای تلاش مجدد خودکار در حافظه موجود نیست؛ لطفاً بخش مربوطه را دوباره ذخیره کنید."
                 } else {
-                    "Persistence warnings remain active; review details in Settings."
+                    "No retryable payload remains in memory; please re-save the affected section."
                 }
             }
             state.copy(lastStatusBanner = msg)

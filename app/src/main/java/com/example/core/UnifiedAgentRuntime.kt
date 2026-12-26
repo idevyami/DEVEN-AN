@@ -254,6 +254,19 @@ object UnifiedAgentRuntime {
     private val snapshotVersion = AtomicLong(0L)
     private val snapshotScheduled = AtomicBoolean(false)
     private val snapshotDirty = AtomicBoolean(false)
+    private val snapshotHealthRevisionCounter = AtomicLong(0L)
+    private val _snapshotHealthRevision = MutableStateFlow(0L)
+
+    /**
+     * Monotonically incremented whenever [hasPendingSnapshot], [lastSnapshotError], or
+     * [lastSnapshotPersistStatus] changes so UI health indicators react immediately.
+     */
+    val snapshotHealthRevision: StateFlow<Long> = _snapshotHealthRevision.asStateFlow()
+
+    private fun notifySnapshotHealthChanged() {
+        _snapshotHealthRevision.value = snapshotHealthRevisionCounter.incrementAndGet()
+    }
+
     private val snapshotWriteLock = Any()
     private var scheduledPersistFuture: ScheduledFuture<*>? = null
     private val persistExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -372,6 +385,7 @@ object UnifiedAgentRuntime {
                     if (version >= inFlightVersion) {
                         inFlightVersion = version
                         lastSnapshotPersistStatus = SnapshotPersistStatus.QUEUED
+                        notifySnapshotHealthChanged()
                     }
                     // Never clear snapshotDirty or bump lastPersistedVersion while merely QUEUED.
                 }
@@ -393,6 +407,7 @@ object UnifiedAgentRuntime {
                         snapshotDirty.set(true)
                         scheduleSnapshotTaskLocked(snapshotDebounceMs.coerceAtLeast(1L))
                     }
+                    notifySnapshotHealthChanged()
                 }
 
                 SnapshotPersistStatus.FAILED -> {
@@ -402,6 +417,7 @@ object UnifiedAgentRuntime {
                     lastSnapshotError = outcome.errorMessage ?: "Snapshot persist failed"
                     lastSnapshotPersistStatus = SnapshotPersistStatus.FAILED
                     snapshotDirty.set(true)
+                    notifySnapshotHealthChanged()
                     Log.w(
                         "UnifiedAgentRuntime",
                         "Snapshot persist failed (version=$version, retry=$snapshotRetryAttempt/$MAX_SNAPSHOT_RETRIES): $lastSnapshotError"
@@ -438,6 +454,7 @@ object UnifiedAgentRuntime {
                 snapshotRetryAttempt = 0
                 lastSnapshotError = null
                 lastSnapshotPersistStatus = SnapshotPersistStatus.PERSISTED
+                notifySnapshotHealthChanged()
                 return true
             }
             if (inFlightVersion == versionToWrite && lastSnapshotPersistStatus == SnapshotPersistStatus.QUEUED) {
@@ -446,6 +463,7 @@ object UnifiedAgentRuntime {
             cancelScheduledSnapshotLocked()
             inFlightVersion = versionToWrite
             lastSnapshotPersistStatus = SnapshotPersistStatus.QUEUED
+            notifySnapshotHealthChanged()
             payload = exportSnapshotJson()
         }
 
@@ -480,6 +498,7 @@ object UnifiedAgentRuntime {
         val version = snapshotVersion.incrementAndGet()
         if (snapshotSink == null) return
         snapshotDirty.set(true)
+        notifySnapshotHealthChanged()
         if (snapshotDebounceMs <= 0L) {
             flushSnapshot()
             return
@@ -1284,5 +1303,6 @@ object UnifiedAgentRuntime {
         userInitiatedTaskTokens.clear()
         UnifiedApprovalEngine.clearForTest()
         SharedToolRegistry.clearForTest()
+        notifySnapshotHealthChanged()
     }
 }

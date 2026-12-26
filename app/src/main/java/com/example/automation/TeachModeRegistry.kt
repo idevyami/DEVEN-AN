@@ -145,7 +145,7 @@ data class TeachSignatureVerificationReport(
 /**
  * TeachModeRegistry: Central registry and multi-strategy UI node mapper that maps specific
  * input fields, send buttons, and response containers for all supported AI applications
- * (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, and custom apps)
+ * (ChatGPT, Claude, Gemini, NotebookLM, Perplexity, DeepSeek, Copilot, Grok, Qwen, Kimi, and custom apps)
  * to facilitate automated interaction via Android AccessibilityService.
  */
 object TeachModeRegistry {
@@ -413,6 +413,35 @@ object TeachModeRegistry {
             completionReadyIndicators = listOf("Copy", "Regenerate"),
             stabilityWindowMs = 1900L,
             confidencePercent = 95
+        ),
+        "app_kimi" to TeachModeAppSignature(
+            appId = "app_kimi",
+            appName = "Kimi (Moonshot AI)",
+            packageName = "com.moonshot.kimichat",
+            primaryInputSelector = "com.moonshot.kimichat:id/input_edit_text",
+            fallbackInputSelectors = listOf(
+                "com.moonshot.kimichat:id/et_input",
+                "com.moonshot.kimichat:id/prompt_input"
+            ),
+            inputHintKeywords = listOf("Ask Kimi", "Message Kimi", "Type a message", "پیام"),
+            injectionStrategy = PromptInjectionStrategy.SET_TEXT_WITH_PASTE_FALLBACK,
+            primarySendSelector = "com.moonshot.kimichat:id/send_btn",
+            fallbackSendSelectors = listOf(
+                "com.moonshot.kimichat:id/iv_send",
+                "com.moonshot.kimichat:id/btn_send"
+            ),
+            sendContentDescriptions = listOf("Send", "Submit", "Send message", "ارسال"),
+            sendAnchorStrategy = SendButtonAnchorStrategy.TRAILING_SIBLING_OF_INPUT,
+            preSendDelayMs = 200L,
+            primaryResponseSelector = "com.moonshot.kimichat:id/message_content",
+            fallbackResponseSelectors = listOf(
+                "com.moonshot.kimichat:id/tv_markdown",
+                "com.moonshot.kimichat:id/assistant_reply_text"
+            ),
+            generatingBusyIndicators = listOf("Thinking", "Generating", "Stop"),
+            completionReadyIndicators = listOf("Copy", "Share", "Regenerate"),
+            stabilityWindowMs = 2000L,
+            confidencePercent = 92
         )
     )
 

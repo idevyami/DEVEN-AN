@@ -179,6 +179,14 @@ object AccessibilityController {
             "app_copilot" -> "https://copilot.microsoft.com/?q=$encoded"
             "app_grok" -> "https://grok.com/?q=$encoded"
             "app_qwen" -> "https://chat.qwen.ai/?q=$encoded"
+            "app_kimi" -> {
+                val base = if (profile.webFallbackUrl.contains("kimi.ai", ignoreCase = true)) {
+                    "https://kimi.ai"
+                } else {
+                    "https://www.kimi.com"
+                }
+                "$base/?q=$encoded"
+            }
             "app_notebooklm" -> "https://notebooklm.google.com/"
             else -> {
                 if (profile.packageName == "md.obsidian") {
@@ -380,6 +388,8 @@ object AccessibilityController {
             lower.contains("deepseek") || lower.contains("r1") -> installedApps.firstOrNull { it.id == "app_deepseek" }
             lower.contains("perplexity") || lower.contains("citation") -> installedApps.firstOrNull { it.id == "app_perplexity" }
             lower.contains("grok") || lower.contains("xai") -> installedApps.firstOrNull { it.id == "app_grok" }
+            lower.contains("qwen") || lower.contains("alibaba") -> installedApps.firstOrNull { it.id == "app_qwen" }
+            lower.contains("kimi") || lower.contains("moonshot") -> installedApps.firstOrNull { it.id == "app_kimi" }
             else -> installedApps.firstOrNull()
         }
         return matched ?: createDefaultInstalledAiApps().first()
@@ -1027,6 +1037,22 @@ object AccessibilityController {
                 selectorConfidence = 94,
                 specialtySummaryFa = "تحلیل کد چندزبانه، ممیزی امنیتی و سنتز قراردادهای داده",
                 specialtySummaryEn = "Multilingual code synthesis, security auditing & data contract validation"
+            ),
+            InstalledAiAppProfile(
+                id = "app_kimi",
+                name = "Kimi (Moonshot AI)",
+                providerCompany = "Moonshot AI",
+                packageName = "com.moonshot.kimichat",
+                webFallbackUrl = "https://www.kimi.com",
+                defaultRole = CouncilSpecialistRole.UX_DESIGNER,
+                executionMethod = CouncilExecutionMethod.HYBRID_AUTO_AND_BRIDGE,
+                inputFieldSelector = "com.moonshot.kimichat:id/input_edit_text",
+                sendButtonSelector = "com.moonshot.kimichat:id/send_btn",
+                responseContainerSelector = "com.moonshot.kimichat:id/message_content",
+                generatingIndicatorText = "Thinking",
+                selectorConfidence = 92,
+                specialtySummaryFa = "تحلیل اسناد طولانی، پژوهش چندوجهی، تولید ارائه و نمونه‌سازی رابط کاربری • وب: kimi.com (بین‌المللی: kimi.ai)",
+                specialtySummaryEn = "Long-context analysis, multimodal research, slides & UI prototyping • Web: kimi.com (intl: kimi.ai)"
             )
         )
         return applySavedSignatures(rawList)

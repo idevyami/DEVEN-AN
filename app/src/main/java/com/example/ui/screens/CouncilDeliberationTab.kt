@@ -189,6 +189,7 @@ internal fun CouncilDeliberationTab(
                             val selected = state.councilDeliberationMode == mode
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -235,6 +236,7 @@ internal fun CouncilDeliberationTab(
                             val selected = state.councilExecutionMethod == method
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -275,6 +277,7 @@ internal fun CouncilDeliberationTab(
                         items(sampleQuestions, key = { it }) { sample ->
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1135,6 +1138,7 @@ internal fun CouncilPhaseStepCard(
             ) {
                 Surface(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onCycleAssignedApp() },
                     shape = RoundedCornerShape(8.dp),
@@ -1146,7 +1150,7 @@ internal fun CouncilPhaseStepCard(
                         color = VoidemPrimaryText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
                     )
                 }
 

@@ -456,8 +456,8 @@ $memorySection
             bundleTitle = "NotebookLM Citation Pack • $projectName",
             includedSourcesCount = memories.size + 1,
             exportedMarkdownPreview = exportedMd,
-            importedDigestSummaryFa = "خلاصه استخراج‌شده از NotebookLM: تطابق ۱۰۰٪ تصمیمات معماری قفل‌شده با مستندات پروژه و زنجیره استناد شورای ۹ اپ.",
-            importedDigestSummaryEn = "Imported NotebookLM Digest: 100% alignment between locked architecture decisions, project docs, and 9-App Council citations.",
+            importedDigestSummaryFa = "خلاصه استخراج‌شده از NotebookLM: تطابق ۱۰۰٪ تصمیمات معماری قفل‌شده با مستندات پروژه و زنجیره استناد شورای چنداپلیکیشنی.",
+            importedDigestSummaryEn = "Imported NotebookLM Digest: 100% alignment between locked architecture decisions, project docs, and Multi-App Council citations.",
             lastUpdatedAt = now
         )
     }
@@ -467,7 +467,7 @@ $memorySection
         val hasProjects = state.projects.isNotEmpty() && activeProj != null
         val hasMemories = state.memories.isNotEmpty() && state.contextSelectionState.slices.isNotEmpty()
         val hasSpecialists = state.specialistProfiles.size >= 6
-        val hasCouncil = state.installedAiApps.size >= 9 && state.councilPhases.isNotEmpty()
+        val hasCouncil = state.installedAiApps.size >= 10 && state.councilPhases.isNotEmpty()
         val hasForgeArtifacts = state.compiledPrompts.isNotEmpty()
         val hasExecutableWorkflows = state.executableWorkflowNodes.isNotEmpty()
         val hasScopedAgents = state.scopedAgentGrants.any { !it.isRevoked }

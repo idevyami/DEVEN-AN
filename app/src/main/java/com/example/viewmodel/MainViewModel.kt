@@ -98,6 +98,7 @@ import com.example.models.AiImageStudioState
 import com.example.models.AiResponseStyle
 import com.example.models.AiSprintPlannerUiState
 import com.example.models.LocalStorageStats
+import com.example.models.PersistenceHealthSnapshot
 import com.example.models.ProjectStarterTemplate
 import com.example.models.AudioRecorderState
 import com.example.models.CompiledPromptArtifact
@@ -339,6 +340,14 @@ class MainViewModel : ViewModel() {
         )
     )
     val homeQuickSummary: StateFlow<HomeQuickSummary> = _homeQuickSummary.asStateFlow()
+
+    internal val _persistenceHealth = MutableStateFlow(wave17Coordinator.getPersistenceHealthSnapshot())
+
+    /**
+     * Live persistence health stream reacting directly to [com.example.data.DevenPersistenceManager.healthRevision],
+     * [com.example.core.UnifiedAgentRuntime.snapshotHealthRevision], and active language changes.
+     */
+    val persistenceHealth: StateFlow<PersistenceHealthSnapshot> = _persistenceHealth.asStateFlow()
 
     // 4-Phase AI Roundtable Deliberation Dashboard Coordinator
     internal val roundtableCoordinator = RoundtableDeliberationCoordinator(
@@ -624,6 +633,7 @@ class MainViewModel : ViewModel() {
     fun ingestClipboardResponseIntoCouncil() = councilAndVaultCoordinator.ingestClipboardResponseIntoCouncil()
     fun toggleAiAppInCouncil(appId: String) = councilAndVaultCoordinator.toggleAiAppInCouncil(appId)
     fun cycleAiAppSpecialistRole(appId: String) = councilAndVaultCoordinator.cycleAiAppSpecialistRole(appId)
+    fun setKimiUseInternationalDomain(useInternational: Boolean) = councilAndVaultCoordinator.setKimiUseInternationalDomain(useInternational)
     fun launchSingleAiAppFromFleet(context: Context, appId: String) = councilAndVaultCoordinator.launchSingleAiAppFromFleet(context, appId)
     fun registerCustomInstalledAiApp(name: String, packageName: String, webUrl: String) = councilAndVaultCoordinator.registerCustomInstalledAiApp(name, packageName, webUrl)
     fun selectAppForTeachMode(appId: String) = councilAndVaultCoordinator.selectAppForTeachMode(appId)
@@ -1458,7 +1468,10 @@ class MainViewModel : ViewModel() {
     fun applyPlannedSprintTasksToActiveProject(): Int = wave17Coordinator.applyPlannedSprintTasksToActiveProject()
 
     fun getLocalStorageStats(): LocalStorageStats = wave17Coordinator.getLocalStorageStats()
-    fun getPersistenceHealthSnapshot(): com.example.models.PersistenceHealthSnapshot = wave17Coordinator.getPersistenceHealthSnapshot()
+    fun getPersistenceHealthSnapshot(): PersistenceHealthSnapshot = wave17Coordinator.getPersistenceHealthSnapshot()
+    fun refreshPersistenceHealth() {
+        _persistenceHealth.value = wave17Coordinator.getPersistenceHealthSnapshot()
+    }
     fun flushPendingPersistenceNow() = wave17Coordinator.flushPendingPersistenceNow()
     fun retryFailedPersistenceWrites() = wave17Coordinator.retryFailedPersistenceWrites()
     fun clearTransientCacheAndNotify(): Int = wave17Coordinator.clearTransientCacheAndNotify()

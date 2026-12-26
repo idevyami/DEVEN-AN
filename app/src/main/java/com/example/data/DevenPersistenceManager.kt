@@ -57,6 +57,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -69,6 +72,10 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -128,6 +135,19 @@ object DevenPersistenceManager {
 
     @Volatile
     var onPersistenceError: ((String) -> Unit)? = null
+
+    private val healthRevisionCounter = AtomicLong(0L)
+    private val _healthRevision = MutableStateFlow(0L)
+
+    /**
+     * Monotonically incremented whenever persisted write errors, Vault/NotebookLM write outcomes,
+     * or reset state change, so ViewModels and Compose UI update reactively without manual polling.
+     */
+    val healthRevision: StateFlow<Long> = _healthRevision.asStateFlow()
+
+    private fun notifyHealthChanged() {
+        _healthRevision.value = healthRevisionCounter.incrementAndGet()
+    }
 
     @Volatile
     var lastObsidianVaultWriteResult: PersistenceWriteResult? = null
@@ -198,6 +218,7 @@ object DevenPersistenceManager {
     private const val KEY_PREF_AI_STYLE = "pref_ai_response_style"
     private const val KEY_PREF_DEV_DIAGNOSTICS = "pref_is_developer_diagnostics_enabled"
     private const val KEY_PREF_A11Y_DISCLOSURE = "pref_accessibility_disclosure_accepted"
+    private const val KEY_PREF_KIMI_USE_INTL_DOMAIN = "pref_kimi_use_intl_domain"
     private const val KEY_SAVED_HISTORY_ARCHIVE_JSON = "saved_wave19_history_archive_json"
     private const val KEY_SAVED_TASK_REMINDERS_JSON = "saved_wave19_task_reminders_json"
     private const val KEY_PREF_DISPLAY_DENSITY = "pref_wave19_display_density"
@@ -220,6 +241,9 @@ object DevenPersistenceManager {
     private val SAFE_VAULT_TITLE_REGEX = Regex("[^a-zA-Z0-9آ-ی_\\-]")
     private val SAFE_ASCII_ID_REGEX = Regex("[^a-zA-Z0-9_\\-]")
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleFlushExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "DevenLifecycleFlush").apply { isDaemon = true }
+    }
     private data class PendingWrite(
         val generation: Long,
         val action: () -> Unit,
@@ -256,8 +280,10 @@ object DevenPersistenceManager {
         clearErrorOnSuccess: Boolean = true,
         orderVersion: Long = 0L,
         onRejectedByOrder: ((existingVersion: Long) -> Unit)? = null,
+        forceAsync: Boolean? = null,
         writeAction: () -> Unit
     ) {
+        val useAsync = forceAsync ?: asyncDebounceEnabled
         val gen: Long
         val previousJob: Job?
         val supersededWrite: PendingWrite?
@@ -272,7 +298,7 @@ object DevenPersistenceManager {
             } else {
                 gen = generationFor(key).incrementAndGet()
                 previousJob = pendingWriteJobs.remove(key)
-                supersededWrite = if (!asyncDebounceEnabled) {
+                supersededWrite = if (!useAsync) {
                     pendingWriteActions.remove(key)
                 } else {
                     pendingWriteActions.put(
@@ -288,14 +314,19 @@ object DevenPersistenceManager {
         }
         previousJob?.cancel()
         supersededWrite?.onSuperseded?.invoke()
-        if (!asyncDebounceEnabled) {
+        if (!useAsync) {
             synchronized(lockFor(key)) {
                 if (generationFor(key).get() == gen) {
                     runCatching { writeAction() }
-                        .onSuccess { if (clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                        .onSuccess {
+                            if (clearErrorOnSuccess && lastWriteErrorByKey.remove(key) != null) {
+                                notifyHealthChanged()
+                            }
+                        }
                         .onFailure { err ->
                             val msg = err.message ?: err.javaClass.simpleName
                             lastWriteErrorByKey[key] = msg
+                            notifyHealthChanged()
                             Log.w(TAG, "Immediate persistence write failed for key=$key", err)
                             onPersistenceError?.invoke(key)
                             onFailed?.invoke(err)
@@ -320,10 +351,15 @@ object DevenPersistenceManager {
                     }
                 } ?: return@launch
                 runCatching { pending.action() }
-                    .onSuccess { if (pending.clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                    .onSuccess {
+                        if (pending.clearErrorOnSuccess && lastWriteErrorByKey.remove(key) != null) {
+                            notifyHealthChanged()
+                        }
+                    }
                     .onFailure { err ->
                         val msg = err.message ?: err.javaClass.simpleName
                         lastWriteErrorByKey[key] = msg
+                        notifyHealthChanged()
                         Log.w(TAG, "Debounced persistence write failed for key=$key", err)
                         onPersistenceError?.invoke(key)
                         pending.onFailed?.invoke(err)
@@ -351,6 +387,41 @@ object DevenPersistenceManager {
         }
     }
 
+    /**
+     * Schedules a serialized lifecycle flush (such as [android.app.Activity.onStop]) completely
+     * off the main thread so blocking SharedPreferences commits or concurrent IO hydration can
+     * never deadlock the UI thread. Completion is observed with a bounded [timeoutMs].
+     */
+    fun flushOnLifecycleStopAsync(
+        timeoutMs: Long = 1_500L,
+        beforeFlush: (() -> Unit)? = null,
+        onComplete: ((completedWithinTimeout: Boolean) -> Unit)? = null
+    ): Future<Boolean> {
+        val safeTimeoutMs = timeoutMs.coerceAtLeast(100L)
+        val future = lifecycleFlushExecutor.submit<Boolean> {
+            runCatching {
+                beforeFlush?.invoke()
+                flushPendingWritesNow()
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Lifecycle background flush failed", err)
+            }.getOrDefault(false)
+        }
+        persistenceScope.launch {
+            val completed = try {
+                future.get(safeTimeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                Log.w(TAG, "Lifecycle background flush exceeded ${safeTimeoutMs}ms timeout; continuing asynchronously")
+                false
+            } catch (e: Exception) {
+                Log.w(TAG, "Lifecycle background flush await failed", e)
+                false
+            }
+            onComplete?.invoke(completed)
+        }
+        return future
+    }
+
     private fun flushPendingWriteForKey(key: String) {
         val jobToCancel = synchronized(queueLock) { pendingWriteJobs.remove(key) }
         jobToCancel?.cancel()
@@ -364,10 +435,15 @@ object DevenPersistenceManager {
             }
             if (pending != null) {
                 runCatching { pending.action() }
-                    .onSuccess { if (pending.clearErrorOnSuccess) lastWriteErrorByKey.remove(key) }
+                    .onSuccess {
+                        if (pending.clearErrorOnSuccess && lastWriteErrorByKey.remove(key) != null) {
+                            notifyHealthChanged()
+                        }
+                    }
                     .onFailure { err ->
                         val msg = err.message ?: err.javaClass.simpleName
                         lastWriteErrorByKey[key] = msg
+                        notifyHealthChanged()
                         Log.w(TAG, "Flushed persistence write failed for key=$key", err)
                         onPersistenceError?.invoke(key)
                         pending.onFailed?.invoke(err)
@@ -655,11 +731,13 @@ object DevenPersistenceManager {
                 lastFailedObsidianVaultNotes = generation to snapshot
                 lastWriteErrorByKey[KEY_OBSIDIAN_VAULT_WRITE_ERROR] =
                     finalResult.errorMessage ?: "Obsidian vault write incomplete (${finalResult.succeededCount}/${finalResult.requestedCount})"
+                notifyHealthChanged()
                 onPersistenceError?.invoke(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
             } else {
                 lastFailedObsidianVaultNotes = null
                 lastWriteErrorByKey.remove(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
                 obsidianVaultRetryAttempts.set(0L)
+                notifyHealthChanged()
             }
         }
         return finalResult
@@ -682,6 +760,7 @@ object DevenPersistenceManager {
             lastObsidianVaultWriteResult = it
             lastFailedObsidianVaultNotes = generation to notes.toList()
             lastWriteErrorByKey[KEY_OBSIDIAN_VAULT_WRITE_ERROR] = "Application context unavailable"
+            notifyHealthChanged()
             onPersistenceError?.invoke(KEY_OBSIDIAN_VAULT_WRITE_ERROR)
         }
         val snapshot = notes.toList()
@@ -709,6 +788,7 @@ object DevenPersistenceManager {
             metadataSucceeded = false
         ).also {
             lastObsidianVaultWriteResult = it
+            notifyHealthChanged()
         }
     }
 
@@ -843,6 +923,7 @@ object DevenPersistenceManager {
             lastNotebookLmWriteResult = it
             lastFailedNotebookLmBundles = generation to bundles.toList()
             lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] = "Application context unavailable"
+            notifyHealthChanged()
             onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
         }
         val snapshot = bundles.toList()
@@ -866,11 +947,13 @@ object DevenPersistenceManager {
                 lastFailedNotebookLmBundles = generation to snapshot
                 lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] =
                     result.errorMessage ?: "NotebookLM write incomplete (${result.succeededCount}/${result.requestedCount})"
+                notifyHealthChanged()
                 onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
             } else {
                 lastFailedNotebookLmBundles = null
                 lastWriteErrorByKey.remove(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
                 notebookLmRetryAttempts.set(0L)
+                notifyHealthChanged()
             }
         }
         return result
@@ -911,9 +994,11 @@ object DevenPersistenceManager {
                 lastFailedNotebookLmBundles = null
                 lastWriteErrorByKey.remove(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
                 notebookLmRetryAttempts.set(0L)
+                notifyHealthChanged()
             } else {
                 lastWriteErrorByKey[KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR] =
                     result.errorMessage ?: "NotebookLM retry incomplete (${result.succeededCount}/${result.requestedCount})"
+                notifyHealthChanged()
                 onPersistenceError?.invoke(KEY_NOTEBOOKLM_BUNDLE_WRITE_ERROR)
             }
         }
@@ -1236,6 +1321,27 @@ object DevenPersistenceManager {
                 accessibilityDisclosureAccepted = vaultSp.getBoolean(KEY_PREF_A11Y_DISCLOSURE, false)
             )
         }.getOrDefault(UserAppPreferences())
+    }
+
+    fun saveKimiUseInternationalDomain(useInternational: Boolean): Boolean {
+        val ctx = appContext() ?: return false
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PREF_KIMI_USE_INTL_DOMAIN, useInternational)
+                .commit()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to save Kimi web domain preference", err)
+            onPersistenceError?.invoke("kimi_domain_pref")
+        }.getOrDefault(false)
+    }
+
+    fun loadKimiUseInternationalDomain(): Boolean {
+        val ctx = appContext() ?: return false
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PREF_KIMI_USE_INTL_DOMAIN, false)
+        }.getOrDefault(false)
     }
 
     fun estimateLocalStorageStats(
@@ -1847,6 +1953,23 @@ object DevenPersistenceManager {
         rawJson: String,
         version: Long,
         onComplete: (succeeded: Boolean, errorMessage: String?) -> Unit
+    ) = saveRuntimeSnapshotJsonWithAck(
+        rawJson = rawJson,
+        version = version,
+        useAsync = asyncDebounceEnabled,
+        onComplete = onComplete
+    )
+
+    /**
+     * Explicit per-call Sync/Async variant of [saveRuntimeSnapshotJsonWithAck] so concurrent
+     * callers (and concurrency tests) select their execution mode deterministically without
+     * mutating global [asyncDebounceEnabled].
+     */
+    fun saveRuntimeSnapshotJsonWithAck(
+        rawJson: String,
+        version: Long,
+        useAsync: Boolean,
+        onComplete: (succeeded: Boolean, errorMessage: String?) -> Unit
     ) {
         val callbackDelivered = AtomicBoolean(false)
         fun completeOnce(succeeded: Boolean, errorMessage: String?) {
@@ -1857,11 +1980,11 @@ object DevenPersistenceManager {
         val ctx = appContext()
         if (ctx == null) {
             lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = "Application context unavailable"
+            notifyHealthChanged()
             onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
             completeOnce(false, "Application context unavailable")
             return
         }
-        var useAsyncPath = false
         var rejectMessage: String? = null
         val effectiveVersion = synchronized(runtimeVersionLock) {
             val candidate = if (version > 0L) {
@@ -1875,8 +1998,7 @@ object DevenPersistenceManager {
                 rejectMessage = "Rejected $kind runtime snapshot version $candidate <= queued/in-flight $highestPendingOrActive"
             } else {
                 runtimeSnapshotVersionCounter.updateAndGet { prev -> maxOf(prev, candidate) }
-                useAsyncPath = asyncDebounceEnabled
-                if (useAsyncPath) {
+                if (useAsync) {
                     queuedRuntimeSnapshotVersion = candidate
                 }
             }
@@ -1947,10 +2069,12 @@ object DevenPersistenceManager {
         fun reportOutcomeOutsideLocks(result: Pair<Boolean, String?>) {
             if (result.first) {
                 lastWriteErrorByKey.remove(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
+                notifyHealthChanged()
                 completeOnce(true, null)
             } else {
                 val errMsg = result.second ?: "Runtime snapshot commit failed"
                 lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = errMsg
+                notifyHealthChanged()
                 onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
                 completeOnce(false, errMsg)
             }
@@ -1959,7 +2083,7 @@ object DevenPersistenceManager {
         // Synchronous path: serialize version check + commit directly under runtimeCommitLock
         // so two racing sync threads can never let a lower version supersede or overwrite a higher one,
         // and deliver callbacks strictly after releasing every lock.
-        if (!useAsyncPath) {
+        if (!useAsync) {
             val result = performSerializedCommit()
             reportOutcomeOutsideLocks(result)
             return
@@ -1991,7 +2115,8 @@ object DevenPersistenceManager {
             onRejectedByOrder = { existingVer ->
                 val kind = if (effectiveVersion == existingVer) "duplicate" else "stale"
                 completeOnce(false, "Rejected $kind runtime snapshot version $effectiveVersion <= queued $existingVer")
-            }
+            },
+            forceAsync = true
         ) {
             val result = performSerializedCommit()
             reportOutcomeOutsideLocks(result)
@@ -2007,6 +2132,7 @@ object DevenPersistenceManager {
         val ctx = appContext()
         if (ctx == null) {
             lastWriteErrorByKey[KEY_SAVED_RUNTIME_SNAPSHOT_JSON] = "Application context unavailable"
+            notifyHealthChanged()
             onPersistenceError?.invoke(KEY_SAVED_RUNTIME_SNAPSHOT_JSON)
             return
         }
@@ -2060,5 +2186,6 @@ object DevenPersistenceManager {
         lastWriteErrorByKey.clear()
         lastObsidianVaultWriteResult = null
         lastNotebookLmWriteResult = null
+        notifyHealthChanged()
     }
 }

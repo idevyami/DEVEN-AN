@@ -318,6 +318,7 @@ internal fun CouncilTeachAndAutopilotTab(
                             val selected = state.activeAppConnectionProtocol == proto
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { viewModel.selectActiveAppConnectionProtocol(proto) }
                                     .testTag("select_protocol_${proto.name.lowercase()}"),
@@ -334,7 +335,7 @@ internal fun CouncilTeachAndAutopilotTab(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = AppFontFamily,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
                                 )
                             }
                         }
@@ -356,6 +357,7 @@ internal fun CouncilTeachAndAutopilotTab(
                             val orderIdx = state.selectedDaisyChainAppIds.indexOf(app.id) + 1
                             Surface(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { viewModel.toggleDaisyChainAppSelection(app.id) }
                                     .testTag("chain_toggle_${app.id}"),
@@ -371,7 +373,7 @@ internal fun CouncilTeachAndAutopilotTab(
                                     color = if (inChain) VoidemSuccess else VoidemSecondaryText,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
                                 )
                             }
                         }
@@ -1031,6 +1033,7 @@ internal fun CouncilTeachAndAutopilotTab(
                             items(presetDeepLinks, key = { it.first }) { (uriVal, label) ->
                                 Surface(
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { deepLinkUriInput = uriVal },
                                     shape = RoundedCornerShape(6.dp),
@@ -1042,7 +1045,7 @@ internal fun CouncilTeachAndAutopilotTab(
                                         color = VoidemPrimaryAccent,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
                                     )
                                 }
                             }

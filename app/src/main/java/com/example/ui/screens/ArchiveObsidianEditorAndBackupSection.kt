@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,7 +131,10 @@ internal fun LazyListScope.archiveObsidianEditorAndBackupItems(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val vaultWriteResult = DevenPersistenceManager.lastObsidianVaultWriteResult
+            val healthRevision by DevenPersistenceManager.healthRevision.collectAsStateWithLifecycle()
+            val vaultWriteResult = remember(healthRevision) {
+                DevenPersistenceManager.lastObsidianVaultWriteResult
+            }
             if (vaultWriteResult != null &&
                 !vaultWriteResult.isFullySucceeded &&
                 vaultWriteResult.status != PersistenceWriteStatus.QUEUED
