@@ -100,7 +100,7 @@ internal fun buildDevenDiagnosticsText(
         appendLine("locale=${if (isPersian) "fa-IR (RTL)" else "en-US (LTR)"} theme=${if (isDarkTheme) "dark" else "light"} proMode=$isProMode")
         appendLine("pendingIo=${storageStats.pendingWritesCount} pendingDebounced=${persistenceHealth.pendingDebouncedWritesCount} pendingSnapshot=${persistenceHealth.hasPendingSnapshot}")
         appendLine("failedKeys=${persistenceHealth.failedKeys.size} failedKeyNames=$sanitizedFailedKeys hasAnyIssue=${persistenceHealth.hasAnyIssue}")
-        appendLine("lastFlushAtMs=${persistenceHealth.lastSuccessfulFlushAtMs} lastFlushStatus=${persistenceHealth.lastFlushTimestampStatus.diagnosticToken} lastSnapshotPersistAtMs=${persistenceHealth.lastSuccessfulSnapshotPersistAtMs}")
+        appendLine("lastFlushAtMs=${persistenceHealth.lastSuccessfulFlushAtMs} lastFlushAttemptAtMs=${persistenceHealth.lastFlushAttemptAtMs} lastFlushStatus=${persistenceHealth.lastFlushTimestampStatus.diagnosticToken} rollbackFailed=${persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.ROLLBACK_FAILED} lastSnapshotPersistAtMs=${persistenceHealth.lastSuccessfulSnapshotPersistAtMs}")
         appendLine("kimiDomain=$kimiDomain calibratedSelectors=$calibratedCount/${builtInApps.size}")
     }.trim()
 }
@@ -462,7 +462,8 @@ private fun PersistenceWarningCard(
     val hasError = persistenceHealth.failedKeys.isNotEmpty() ||
         !persistenceHealth.lastSnapshotError.isNullOrBlank() ||
         !persistenceHealth.vaultWriteWarning.isNullOrBlank() ||
-        !persistenceHealth.notebookLmWriteWarning.isNullOrBlank()
+        !persistenceHealth.notebookLmWriteWarning.isNullOrBlank() ||
+        persistenceHealth.hasTimestampPersistenceFailure
     val alertTint = if (hasError) VoidemDanger else VoidemWarning
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -538,6 +539,31 @@ private fun PersistenceWarningCard(
                     color = VoidemPrimaryText,
                     fontSize = 10.5.sp,
                     fontFamily = AppFontFamily
+                )
+            }
+            if (persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.ROLLBACK_FAILED) {
+                Text(
+                    text = if (isPersian) {
+                        "• بازگردانی زمان آخرین ذخیره روی دیسک ناموفق بود؛ لطفاً ذخیره فوری را دوباره اجرا کنید."
+                    } else {
+                        "• Rolling back the flush timestamp on disk failed; run a manual flush to re-confirm durability."
+                    },
+                    color = VoidemPrimaryText,
+                    fontSize = 10.5.sp,
+                    fontFamily = AppFontFamily,
+                    modifier = Modifier.testTag("settings_warning_rollback_failed_text")
+                )
+            } else if (persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.COMMIT_FAILED) {
+                Text(
+                    text = if (isPersian) {
+                        "• ثبت زمان آخرین ذخیره ناموفق بود (زمان تأییدشده قبلی حفظ شد)."
+                    } else {
+                        "• Committing the flush timestamp failed (previous confirmed timestamp preserved)."
+                    },
+                    color = VoidemPrimaryText,
+                    fontSize = 10.5.sp,
+                    fontFamily = AppFontFamily,
+                    modifier = Modifier.testTag("settings_warning_commit_failed_text")
                 )
             }
             persistenceHealth.failedKeyDetails.take(3).forEach { detail ->

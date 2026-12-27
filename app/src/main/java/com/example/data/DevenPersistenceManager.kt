@@ -235,6 +235,8 @@ object DevenPersistenceManager {
     private const val KEY_PREF_KIMI_USE_INTL_DOMAIN = "pref_kimi_use_intl_domain"
     private const val KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS = "pref_last_successful_flush_ms"
     private const val KEY_PREF_LAST_SNAPSHOT_PERSIST_MS = "pref_last_snapshot_persist_ms"
+    const val KEY_LAST_FLUSH_TIMESTAMP = "last_flush_timestamp"
+    const val KEY_LAST_FLUSH_TIMESTAMP_ROLLBACK = "last_flush_timestamp_rollback"
     private const val KEY_SAVED_HISTORY_ARCHIVE_JSON = "saved_wave19_history_archive_json"
     private const val KEY_SAVED_TASK_REMINDERS_JSON = "saved_wave19_task_reminders_json"
     private const val KEY_PREF_DISPLAY_DENSITY = "pref_wave19_display_density"
@@ -544,7 +546,7 @@ object DevenPersistenceManager {
                                     } else {
                                         Log.w(TAG, "Rollback commit returned false for flush timestamp after concurrent write")
                                         lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ROLLBACK_FAILED
-                                        pendingErrorKey = "last_flush_timestamp_rollback"
+                                        pendingErrorKey = KEY_LAST_FLUSH_TIMESTAMP_ROLLBACK
                                     }
                                 }
                             } else {
@@ -553,16 +555,19 @@ object DevenPersistenceManager {
                                 }
                                 lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
                                 lastFlushAttemptAtMs = targetTimestamp
+                                pendingErrorKey = KEY_LAST_FLUSH_TIMESTAMP
                                 shouldNotify = true
                             }
                         } else {
                             lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
                             lastFlushAttemptAtMs = targetTimestamp
+                            pendingErrorKey = KEY_LAST_FLUSH_TIMESTAMP
                             shouldNotify = true
                         }
                     } else {
                         lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
                         lastFlushAttemptAtMs = targetTimestamp
+                        pendingErrorKey = KEY_LAST_FLUSH_TIMESTAMP
                         shouldNotify = true
                     }
                 } else {
@@ -1562,9 +1567,18 @@ object DevenPersistenceManager {
     }
 
     fun saveLastSuccessfulFlushAtMs(timestampMs: Long): Boolean {
-        val ctx = appContext() ?: return false
         val safeTs = timestampMs.coerceAtLeast(0L)
+        val ctx = appContext()
+        if (ctx == null) {
+            Log.w(TAG, "Application context unavailable while saving last successful flush timestamp")
+            lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
+            lastFlushAttemptAtMs = maxOf(lastFlushAttemptAtMs, safeTs)
+            onPersistenceError?.invoke(KEY_LAST_FLUSH_TIMESTAMP)
+            notifyHealthChanged()
+            return false
+        }
         var failed = false
+        var updated = false
         val result = synchronized(flushTimestampPersistLock) {
             runCatching {
                 val prefs = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
@@ -1576,19 +1590,31 @@ object DevenPersistenceManager {
                         ?: prefs.edit()
                             .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, safeTs)
                             .commit()
-                    if (!committed) {
+                    if (committed) {
+                        lastSuccessfulFlushAtMs = maxOf(lastSuccessfulFlushAtMs, safeTs)
+                        lastFlushAttemptAtMs = maxOf(lastFlushAttemptAtMs, safeTs)
+                        lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.CONFIRMED
+                        updated = true
+                    } else {
                         Log.w(TAG, "SharedPreferences commit returned false saving last successful flush timestamp")
+                        lastFlushAttemptAtMs = maxOf(lastFlushAttemptAtMs, safeTs)
+                        lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
                         failed = true
                     }
                     committed
                 }
             }.onFailure { err ->
                 Log.w(TAG, "Failed to save last successful flush timestamp", err)
+                lastFlushAttemptAtMs = maxOf(lastFlushAttemptAtMs, safeTs)
+                lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.COMMIT_FAILED
                 failed = true
             }.getOrDefault(false)
         }
         if (failed) {
-            onPersistenceError?.invoke("last_flush_timestamp")
+            onPersistenceError?.invoke(KEY_LAST_FLUSH_TIMESTAMP)
+            notifyHealthChanged()
+        } else if (updated) {
+            notifyHealthChanged()
         }
         return result
     }

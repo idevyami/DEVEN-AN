@@ -31,6 +31,10 @@ import java.util.Date
 private const val BOOTSTRAP_TAG = "DevenBootstrap"
 
 internal fun formatPersistenceKeyLabel(key: String, isPersian: Boolean): String = when {
+    key == DevenPersistenceManager.KEY_LAST_FLUSH_TIMESTAMP_ROLLBACK ->
+        if (isPersian) "بازگردانی زمان آخرین ذخیره" else "Flush timestamp rollback"
+    key == DevenPersistenceManager.KEY_LAST_FLUSH_TIMESTAMP ->
+        if (isPersian) "زمان آخرین ذخیره موفق" else "Last successful flush timestamp"
     key == DevenPersistenceManager.KEY_SAVED_RUNTIME_SNAPSHOT_JSON ->
         if (isPersian) "اسنپ‌شات وضعیت عامل‌ها" else "Agent runtime snapshot"
     key.contains("projects", ignoreCase = true) ->

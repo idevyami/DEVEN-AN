@@ -173,12 +173,17 @@ data class PersistenceHealthSnapshot(
     val lastFlushTimestampStatus: FlushTimestampStatus = FlushTimestampStatus.NONE,
     val lastFlushAttemptAtMs: Long = 0L
 ) {
+    val hasTimestampPersistenceFailure: Boolean
+        get() = lastFlushTimestampStatus == FlushTimestampStatus.ROLLBACK_FAILED ||
+            lastFlushTimestampStatus == FlushTimestampStatus.COMMIT_FAILED
+
     val hasAnyIssue: Boolean
         get() = failedKeys.isNotEmpty() ||
             hasPendingSnapshot ||
             !lastSnapshotError.isNullOrBlank() ||
             !vaultWriteWarning.isNullOrBlank() ||
-            !notebookLmWriteWarning.isNullOrBlank()
+            !notebookLmWriteWarning.isNullOrBlank() ||
+            hasTimestampPersistenceFailure
 
     val canRetryDiskWrites: Boolean
         get() = failedKeys.isNotEmpty() ||

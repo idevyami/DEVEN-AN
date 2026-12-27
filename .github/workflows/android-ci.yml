@@ -99,6 +99,7 @@ jobs:
           --tests "com.example.DevenWave59*"
           --tests "com.example.DevenWave60*"
           --tests "com.example.DevenWave61*"
+          --tests "com.example.DevenWave64*"
 
       - name: Upload unit test report on failure
         if: failure()

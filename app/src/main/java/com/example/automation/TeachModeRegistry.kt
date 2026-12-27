@@ -7,6 +7,7 @@ import com.example.NexusApplication
 import com.example.models.InstalledAiAppProfile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigInteger
 
 enum class PromptInjectionStrategy(
     val badge: String,
@@ -628,14 +629,70 @@ object TeachModeRegistry {
         }
         return try {
             val root = JSONObject(trimmed)
-            val appId = root.optString("appId", "").trim().take(80)
-            val packageName = root.optString("packageName", "").trim().take(160)
-            if (appId.isBlank()) {
-                return Result.failure(IllegalArgumentException("Missing required field: appId"))
+
+            fun readRootStringStrict(
+                key: String,
+                required: Boolean,
+                maxLength: Int,
+                fieldLabel: String
+            ): String {
+                if (!root.has(key)) {
+                    if (required) {
+                        throw IllegalArgumentException("Missing required field: $fieldLabel")
+                    }
+                    return ""
+                }
+                val raw = root.opt(key)
+                if (raw !is String) {
+                    throw IllegalArgumentException("Field '$fieldLabel' must be a string.")
+                }
+                val cleaned = raw.trim()
+                if (required && cleaned.isEmpty()) {
+                    throw IllegalArgumentException("Missing required field: $fieldLabel")
+                }
+                if (cleaned.length > maxLength) {
+                    throw IllegalArgumentException(
+                        "Field '$fieldLabel' exceeds maximum length of $maxLength characters (got ${cleaned.length})."
+                    )
+                }
+                return cleaned
             }
-            if (packageName.isBlank()) {
-                return Result.failure(IllegalArgumentException("Missing required field: packageName"))
+
+            fun readStringFieldStrict(
+                obj: JSONObject?,
+                key: String,
+                fallbackKey: String,
+                required: Boolean,
+                maxLength: Int,
+                fieldLabel: String
+            ): String {
+                val raw: Any? = when {
+                    obj != null && obj.has(key) -> obj.opt(key)
+                    root.has(fallbackKey) -> root.opt(fallbackKey)
+                    else -> {
+                        if (required) {
+                            throw IllegalArgumentException("Missing required field: $fieldLabel")
+                        }
+                        return ""
+                    }
+                }
+                if (raw !is String) {
+                    throw IllegalArgumentException("Field '$fieldLabel' must be a string.")
+                }
+                val cleaned = raw.trim()
+                if (required && cleaned.isEmpty()) {
+                    throw IllegalArgumentException("Missing required field: $fieldLabel")
+                }
+                if (cleaned.length > maxLength) {
+                    throw IllegalArgumentException(
+                        "Field '$fieldLabel' exceeds maximum length of $maxLength characters (got ${cleaned.length})."
+                    )
+                }
+                return cleaned
             }
+
+            val appId = readRootStringStrict("appId", required = true, maxLength = 80, fieldLabel = "appId")
+            val packageName = readRootStringStrict("packageName", required = true, maxLength = 160, fieldLabel = "packageName")
             if (!expectedAppId.isNullOrBlank() && appId != expectedAppId) {
                 return Result.failure(
                     IllegalArgumentException("appId mismatch: JSON is for '$appId', selected app is '$expectedAppId'.")
@@ -650,10 +707,8 @@ object TeachModeRegistry {
                     )
                 )
             }
-            val appName = root.optString("appName", builtInSignatures[appId]?.appName ?: appId)
-                .trim()
-                .take(80)
-                .ifBlank { appId }
+            val rawAppName = readRootStringStrict("appName", required = false, maxLength = 80, fieldLabel = "appName")
+            val appName = rawAppName.ifBlank { builtInSignatures[appId]?.appName ?: appId }
 
             fun readOptionalObject(key: String): JSONObject? {
                 if (!root.has(key)) return null
@@ -668,12 +723,14 @@ object TeachModeRegistry {
             val sendObj = readOptionalObject("sendButtonMapping")
             val respObj = readOptionalObject("responseExtractionMapping")
 
-            val primaryInput = (inputObj?.optString("primaryViewId") ?: root.optString("primaryInput"))
-                .trim()
-                .take(256)
-            if (primaryInput.isBlank()) {
-                return Result.failure(IllegalArgumentException("Missing required field: inputMapping.primaryViewId"))
-            }
+            val primaryInput = readStringFieldStrict(
+                obj = inputObj,
+                key = "primaryViewId",
+                fallbackKey = "primaryInput",
+                required = true,
+                maxLength = 256,
+                fieldLabel = "inputMapping.primaryViewId"
+            )
 
             fun readStringListStrict(obj: JSONObject?, key: String, fallbackKey: String, fieldLabel: String): List<String> {
                 val raw = when {
@@ -771,22 +828,40 @@ object TeachModeRegistry {
                     root.has(fallbackKey) -> root.opt(fallbackKey)
                     else -> return defaultVal
                 }
-                if (raw !is Number) {
-                    throw IllegalArgumentException("Field '$fieldLabel' must be a number.")
+                val value = when (raw) {
+                    is Byte, is Short, is Int, is Long -> raw.toLong()
+                    is BigInteger -> {
+                        if (raw < BigInteger.valueOf(minVal) || raw > BigInteger.valueOf(maxVal)) {
+                            throw IllegalArgumentException(
+                                "Field '$fieldLabel' must be between $minVal and $maxVal (got $raw)."
+                            )
+                        }
+                        raw.toLong()
+                    }
+                    else -> throw IllegalArgumentException("Field '$fieldLabel' must be an integer.")
                 }
-                val value = raw.toLong()
                 if (value < minVal || value > maxVal) {
                     throw IllegalArgumentException("Field '$fieldLabel' must be between $minVal and $maxVal (got $value).")
                 }
                 return value
             }
 
-            val primarySend = (sendObj?.optString("primaryViewId") ?: root.optString("primarySend"))
-                .trim()
-                .take(256)
-            val primaryResponse = (respObj?.optString("primaryViewId") ?: root.optString("primaryResponse"))
-                .trim()
-                .take(256)
+            val primarySend = readStringFieldStrict(
+                obj = sendObj,
+                key = "primaryViewId",
+                fallbackKey = "primarySend",
+                required = false,
+                maxLength = 256,
+                fieldLabel = "sendButtonMapping.primaryViewId"
+            )
+            val primaryResponse = readStringFieldStrict(
+                obj = respObj,
+                key = "primaryViewId",
+                fallbackKey = "primaryResponse",
+                required = false,
+                maxLength = 256,
+                fieldLabel = "responseExtractionMapping.primaryViewId"
+            )
 
             val preSendDelayMs = readLongInRange(
                 sendObj, "preSendDelayMs", "preSendDelayMs",
