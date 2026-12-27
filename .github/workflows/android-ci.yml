@@ -274,6 +274,7 @@ jobs:
           name: instrumented-test-reports-api-${{ matrix.api-level }}
           if-no-files-found: warn
           path: |
+            ci-androidtest-artifacts/
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
             connected-androidtest-attempt-*.log

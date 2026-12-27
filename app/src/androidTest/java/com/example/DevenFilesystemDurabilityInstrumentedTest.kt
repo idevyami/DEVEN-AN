@@ -15,13 +15,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 
 /**
  * Instrumented filesystem durability tests for real Android storage behavior.
- * Covers atomic create/replace, UTF-8 integrity, preservation on forced rename or
- * AtomicMoveNotSupportedException failure, symlink/path-traversal rejection,
- * temporary file cleanup, and SharedPreferences.commit() round-trip.
+ * Covers the documented exception contract ([IOException] with original cause for I/O
+ * failures, [SecurityException] for containment/symlink violations), atomic create/replace,
+ * UTF-8 integrity, preservation on forced rename or [AtomicMoveNotSupportedException] failure,
+ * directory-target rejection, temporary file cleanup, and SharedPreferences.commit() round-trip.
  */
 @RunWith(AndroidJUnit4::class)
 class DevenFilesystemDurabilityInstrumentedTest {
@@ -74,8 +76,12 @@ class DevenFilesystemDurabilityInstrumentedTest {
         try {
             DevenPersistenceManager.writeTextAtomically(sandboxDir, target, "SHOULD_NOT_OVERWRITE")
             fail("Expected IOException when ATOMIC_MOVE is unsupported")
-        } catch (_: IOException) {
-            // Expected non-destructive failure
+        } catch (e: IOException) {
+            assertTrue(
+                "Wrapped cause must preserve AtomicMoveNotSupportedException, got: ${e.cause}",
+                e.cause is AtomicMoveNotSupportedException
+            )
+            assertTrue(e.message.orEmpty().contains("unsupported", ignoreCase = true))
         }
 
         assertEquals(original, target.readText(Charsets.UTF_8))
@@ -90,16 +96,52 @@ class DevenFilesystemDurabilityInstrumentedTest {
         DevenPersistenceManager.writeTextAtomically(sandboxDir, target, "LEGACY_V1")
         assertEquals("LEGACY_V1", target.readText(Charsets.UTF_8))
 
+        val legacyUpdated = "LEGACY_V2 — سلام پایدار ✅"
+        DevenPersistenceManager.writeTextAtomically(sandboxDir, target, legacyUpdated)
+        assertEquals(legacyUpdated, target.readText(Charsets.UTF_8))
+
         val blockingDir = File(sandboxDir, "dir_blocker.md").apply { mkdirs() }
         try {
             DevenPersistenceManager.writeTextAtomically(sandboxDir, blockingDir, "CANNOT_WRITE_DIR")
             fail("Expected IOException when target is a directory")
-        } catch (_: IOException) {
-            // Expected non-destructive failure
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("directory", ignoreCase = true))
         }
         assertTrue("Directory target must remain intact", blockingDir.isDirectory)
         val orphanTemps = sandboxDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
         assertTrue("Temp file must be cleaned up after legacy failure: $orphanTemps", orphanTemps.isEmpty())
+    }
+
+    @Test
+    fun writeTextAtomically_legacyRenameFailure_preservesPreviousContentAndCleansTemps() {
+        DevenPersistenceManager.forceLegacyRenamePathForTest = true
+        val target = File(sandboxDir, "legacy_fail.md")
+        DevenPersistenceManager.writeTextAtomically(sandboxDir, target, "DURABLE_BEFORE_FAIL")
+
+        DevenPersistenceManager.atomicReplaceOverride = { _, _ -> false }
+        try {
+            DevenPersistenceManager.writeTextAtomically(sandboxDir, target, "UNCOMMITTED_OVERWRITE")
+            fail("Expected IOException when legacy rename returns false")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("failed", ignoreCase = true))
+        }
+
+        assertEquals("DURABLE_BEFORE_FAIL", target.readText(Charsets.UTF_8))
+        val orphanTemps = sandboxDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue("Temp file must be cleaned up after rename failure: $orphanTemps", orphanTemps.isEmpty())
+    }
+
+    @Test
+    fun writeTextAtomically_unavailableBaseDir_throwsIOException() {
+        val missingDir = File(sandboxDir, "does_not_exist_${System.nanoTime()}")
+        val target = File(missingDir, "note.md")
+        try {
+            DevenPersistenceManager.writeTextAtomically(missingDir, target, "NO_DIR")
+            fail("Expected IOException when baseDir does not exist")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("unavailable", ignoreCase = true))
+        }
+        assertFalse("Missing base directory must not be created implicitly", missingDir.exists())
     }
 
     @Test
@@ -109,7 +151,7 @@ class DevenFilesystemDurabilityInstrumentedTest {
             DevenPersistenceManager.writeTextAtomically(sandboxDir, outsideTarget, "ESCAPE")
             fail("Expected SecurityException for path traversal")
         } catch (_: SecurityException) {
-            // Expected
+            // Expected containment violation
         } finally {
             outsideTarget.delete()
         }
@@ -139,7 +181,7 @@ class DevenFilesystemDurabilityInstrumentedTest {
             DevenPersistenceManager.writeTextAtomically(sandboxDir, linkFile, "OVERWRITE_ATTEMPT")
             fail("Expected SecurityException when target is a symbolic link")
         } catch (_: SecurityException) {
-            // Expected
+            assertEquals("SAFE_OUTSIDE", outsideFile.readText(Charsets.UTF_8))
         } finally {
             linkFile.delete()
             outsideFile.delete()

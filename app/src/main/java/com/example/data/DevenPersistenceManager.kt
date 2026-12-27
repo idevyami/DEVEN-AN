@@ -67,6 +67,7 @@ import org.json.JSONObject
 import com.example.models.DevenDateFormats
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -706,7 +707,7 @@ object DevenPersistenceManager {
     private fun validateDestinationWithinDir(baseDir: File, target: File) {
         val canonicalBase = baseDir.canonicalFile
         if (!canonicalBase.isDirectory) {
-            throw IllegalStateException("Destination directory unavailable: ${baseDir.name}")
+            throw IOException("Destination directory unavailable: ${baseDir.name}")
         }
         val parentCanonical = target.parentFile?.canonicalFile
             ?: throw SecurityException("Missing parent directory for ${target.name}")
@@ -721,7 +722,7 @@ object DevenPersistenceManager {
             throw SecurityException("Rejected escaped canonical target: ${target.name}")
         }
         if (target.isDirectory) {
-            throw IllegalStateException("Target path is a directory: ${target.name}")
+            throw IOException("Target path is a directory: ${target.name}")
         }
     }
 
@@ -729,19 +730,27 @@ object DevenPersistenceManager {
      * Writes [content] to [target] strictly inside [baseDir] using a unique same-directory
      * temporary file, explicit `fd.sync()`, and no destructive overwrite fallback.
      *
+     * Exception contract:
+     * - [SecurityException]: parent directory missing/escaped, symbolic link destination, or
+     *   canonical target escaping [baseDir].
+     * - [IOException]: unavailable [baseDir], directory destination, unsupported `ATOMIC_MOVE`
+     *   (preserving [AtomicMoveNotSupportedException] as `cause`), or failed atomic/legacy rename.
+     *
      * Platform semantics:
-     * - API 26+: uses `Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)`; fails truthfully on
-     *   [AtomicMoveNotSupportedException] rather than falling back to a non-atomic overwrite.
+     * - API 26+: uses `Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)`; fails truthfully with
+     *   [IOException] wrapping [AtomicMoveNotSupportedException] rather than falling back to a
+     *   non-atomic overwrite.
      * - API 24–25: uses same-directory `File.renameTo(target)`. On Android/Linux filesystems this
      *   invokes POSIX `rename(2)`, though Java's contract does not guarantee atomicity across all
-     *   filesystems; if it returns `false`, this method throws and preserves any existing [target].
+     *   filesystems; if it returns `false`, this method throws [IOException] and preserves any
+     *   existing [target].
      * - TOCTOU note: re-validates destination before replacement, but standard Android Java/NIO
      *   APIs cannot bind an `openat(..., O_NOFOLLOW)` directory descriptor without JNI.
      */
     internal fun writeTextAtomically(baseDir: File, target: File, content: String) {
         validateDestinationWithinDir(baseDir, target)
         val parent = target.parentFile
-            ?: throw IllegalStateException("Missing parent directory for ${target.name}")
+            ?: throw SecurityException("Missing parent directory for ${target.name}")
         val tmp = File.createTempFile(".${target.name}.", ".tmp", parent)
         try {
             FileOutputStream(tmp).use { fos ->
@@ -754,7 +763,7 @@ object DevenPersistenceManager {
             val override = atomicReplaceOverride
             if (override != null) {
                 if (!override(tmp, target)) {
-                    throw IllegalStateException("Atomic replacement failed for ${target.name}")
+                    throw IOException("Atomic replacement failed for ${target.name}")
                 }
             } else if (!forceLegacyRenamePathForTest && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
@@ -768,11 +777,11 @@ object DevenPersistenceManager {
                         StandardCopyOption.ATOMIC_MOVE
                     )
                 } catch (e: AtomicMoveNotSupportedException) {
-                    throw IllegalStateException("Atomic replacement unsupported for ${target.name}", e)
+                    throw IOException("Atomic replacement unsupported for ${target.name}", e)
                 }
             } else {
                 if (!tmp.renameTo(target)) {
-                    throw IllegalStateException("Atomic rename failed for ${target.name}")
+                    throw IOException("Atomic rename failed for ${target.name}")
                 }
             }
         } finally {

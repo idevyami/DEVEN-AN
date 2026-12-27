@@ -21,6 +21,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -190,7 +192,14 @@ class DevenWave48PersistenceIntegrationTest {
             val result = runCatching {
                 DevenPersistenceManager.writeTextAtomically(baseDir, target, "NEW_UNSAFE_OVERWRITE")
             }
-            assertTrue("AtomicMoveNotSupportedException must fail instead of falling back", result.isFailure)
+            assertTrue(
+                "AtomicMoveNotSupportedException must fail with IOException instead of falling back",
+                result.exceptionOrNull() is IOException
+            )
+            assertTrue(
+                "Wrapped cause must preserve AtomicMoveNotSupportedException",
+                result.exceptionOrNull()?.cause is AtomicMoveNotSupportedException
+            )
             assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("unsupported", ignoreCase = true))
             assertEquals("ORIGINAL_SAFE_CONTENT", target.readText(Charsets.UTF_8))
             val leftoverTmp = baseDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
@@ -218,8 +227,24 @@ class DevenWave48PersistenceIntegrationTest {
             val fail = runCatching {
                 DevenPersistenceManager.writeTextAtomically(baseDir, target, "API24_BAD")
             }
-            assertTrue(fail.isFailure)
+            assertTrue(
+                "Legacy rename failure must throw IOException",
+                fail.exceptionOrNull() is IOException
+            )
             assertEquals("API24_V2", target.readText(Charsets.UTF_8))
+            assertTrue(baseDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty().isEmpty())
+
+            // Directory destination must also throw IOException and stay intact.
+            val dirTarget = File(baseDir, "dir_blocker.md").apply { mkdirs() }
+            val dirFail = runCatching {
+                DevenPersistenceManager.atomicReplaceOverride = null
+                DevenPersistenceManager.writeTextAtomically(baseDir, dirTarget, "CANNOT_OVERWRITE_DIR")
+            }
+            assertTrue(
+                "Directory destination must throw IOException",
+                dirFail.exceptionOrNull() is IOException
+            )
+            assertTrue(dirTarget.isDirectory)
             assertTrue(baseDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty().isEmpty())
         } finally {
             DevenPersistenceManager.atomicReplaceOverride = null

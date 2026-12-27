@@ -33,6 +33,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -312,7 +313,10 @@ class DevenWave47DurabilityAndConcurrencyTest {
             val failure = runCatching {
                 DevenPersistenceManager.writeTextAtomically(baseDir, target, "corrupted-or-uncommitted")
             }
-            assertTrue("Atomic rename failure must throw instead of silently overwriting", failure.isFailure)
+            assertTrue(
+                "Atomic rename failure must throw IOException instead of silently overwriting",
+                failure.exceptionOrNull() is IOException
+            )
             assertEquals("second-version-updated", target.readText(Charsets.UTF_8))
             val leftoverTmp = baseDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
             assertTrue("No temporary files may remain after failure: $leftoverTmp", leftoverTmp.isEmpty())
