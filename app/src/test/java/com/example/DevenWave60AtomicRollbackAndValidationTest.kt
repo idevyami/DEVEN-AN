@@ -358,11 +358,31 @@ class DevenWave60AtomicRollbackAndValidationTest {
         assertTrue("Expected .github/workflows/android-ci.yml to exist", workflowFile != null)
         val content = workflowFile!!.readText()
         assertTrue(content.contains("DevenWave60*"))
-        assertTrue(content.contains("for ATTEMPT in 1 2; do"))
-        assertTrue(content.contains("connected-androidtest-attempt-\${ATTEMPT}.log"))
-        assertTrue(content.contains("emulator-logcat-attempt-\${ATTEMPT}.txt"))
+        assertTrue(
+            content.contains("script: bash .github/scripts/run-instrumented-tests.sh com.example.DevenFilesystemDurabilityInstrumentedTest")
+        )
+        assertFalse(
+            "Inline multiline loop must not be passed to android-emulator-runner /bin/sh",
+            content.contains("for ATTEMPT in 1 2; do")
+        )
+        assertTrue(content.contains("app/build/outputs/androidTest-results/connected/"))
         assertTrue(content.contains("connected-androidtest-attempt-*.log"))
         assertTrue(content.contains("emulator-logcat-attempt-*.txt"))
+
+        val scriptFile = listOf(
+            File(".github/scripts/run-instrumented-tests.sh"),
+            File("../.github/scripts/run-instrumented-tests.sh")
+        ).firstOrNull { it.exists() }
+        assertTrue("Expected .github/scripts/run-instrumented-tests.sh to exist", scriptFile != null)
+        val script = scriptFile!!.readText()
+        assertTrue(script.startsWith("#!/usr/bin/env bash"))
+        assertTrue(script.contains("set -uo pipefail"))
+        assertTrue(script.contains("sys.boot_completed"))
+        assertTrue(script.contains("for ATTEMPT in 1 2; do"))
+        assertTrue(script.contains("PIPESTATUS[0]"))
+        assertTrue(script.contains("connected-androidtest-attempt-\${ATTEMPT}.log"))
+        assertTrue(script.contains("emulator-logcat-attempt-\${ATTEMPT}.txt"))
+        assertTrue(script.contains("exit \"\$STATUS\""))
     }
 
     @Test

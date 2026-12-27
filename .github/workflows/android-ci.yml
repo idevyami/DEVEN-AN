@@ -265,26 +265,7 @@ jobs:
           arch: x86_64
           profile: Nexus 6
           disable-animations: true
-          script: |
-            set -o pipefail
-            STATUS=1
-            for ATTEMPT in 1 2; do
-              echo "=== connectedDebugAndroidTest attempt ${ATTEMPT}/2 (API ${{ matrix.api-level }}) ==="
-              STATUS=0
-              ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace --info \
-                -Pandroid.testInstrumentationRunnerArguments.class=com.example.DevenFilesystemDurabilityInstrumentedTest \
-                2>&1 | tee "connected-androidtest-attempt-${ATTEMPT}.log" || STATUS=$?
-              if [ "$STATUS" -eq 0 ]; then
-                break
-              fi
-              adb logcat -d > "emulator-logcat-attempt-${ATTEMPT}.txt" || true
-              adb logcat -c || true
-              if [ "$ATTEMPT" -eq 1 ]; then
-                echo "Attempt 1 failed (exit ${STATUS}); retrying once..."
-                sleep 3
-              fi
-            done
-            exit "$STATUS"
+          script: bash .github/scripts/run-instrumented-tests.sh com.example.DevenFilesystemDurabilityInstrumentedTest "${{ matrix.api-level }}"
 
       - name: Upload instrumented test report and logs on failure
         if: failure()
@@ -294,5 +275,6 @@ jobs:
           if-no-files-found: warn
           path: |
             app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
             connected-androidtest-attempt-*.log
             emulator-logcat-attempt-*.txt
