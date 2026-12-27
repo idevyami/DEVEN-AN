@@ -232,6 +232,11 @@ internal fun DevenSettingsStorageSection(
                     } else {
                         "Latest flush timestamp rolled back (new write arrived during commit)"
                     }
+                    FlushTimestampStatus.ROLLBACK_FAILED -> if (isPersian) {
+                        "بازگردانی زمان آخرین ذخیره روی دیسک ناموفق بود"
+                    } else {
+                        "Failed to roll back flush timestamp on disk"
+                    }
                     FlushTimestampStatus.COMMIT_FAILED -> if (isPersian) {
                         "ثبت زمان آخرین ذخیره ناموفق بود (زمان تأییدشده قبلی حفظ شد)"
                     } else {
@@ -240,7 +245,10 @@ internal fun DevenSettingsStorageSection(
                     else -> ""
                 }
                 if (abortedLabel.isNotEmpty()) {
-                    val statusTint = if (persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.COMMIT_FAILED) {
+                    val statusTint = if (
+                        persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.COMMIT_FAILED ||
+                        persistenceHealth.lastFlushTimestampStatus == FlushTimestampStatus.ROLLBACK_FAILED
+                    ) {
                         VoidemDanger
                     } else {
                         VoidemWarning

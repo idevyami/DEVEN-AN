@@ -364,4 +364,91 @@ class DevenWave60AtomicRollbackAndValidationTest {
         assertTrue(content.contains("connected-androidtest-attempt-*.log"))
         assertTrue(content.contains("emulator-logcat-attempt-*.txt"))
     }
+
+    @Test
+    fun rollbackCommitFailure_reportsRollbackFailedInsteadOfRolledBack() {
+        var hookFired = false
+        var reportedErrorKey: String? = null
+        val previousCallback = DevenPersistenceManager.onPersistenceError
+        DevenPersistenceManager.onPersistenceError = { key -> reportedErrorKey = key }
+        try {
+            DevenPersistenceManager.enqueuePendingWriteForTest("w60_rb_fail") {}
+            DevenPersistenceManager.afterFlushTimestampCommitForTest = {
+                if (!hookFired) {
+                    hookFired = true
+                    DevenPersistenceManager.enqueuePendingWriteForTest("w60_rb_race") {}
+                }
+            }
+            DevenPersistenceManager.flushRollbackCommitOverrideForTest = { false }
+
+            val outcome = DevenPersistenceManager.flushPendingWritesDetailed()
+            assertTrue(hookFired)
+            assertFalse(outcome.isFullSuccess)
+            assertFalse(outcome.timestampPersisted)
+            assertEquals(0L, DevenPersistenceManager.lastSuccessfulFlushAtMs)
+            assertEquals(FlushTimestampStatus.ROLLBACK_FAILED, DevenPersistenceManager.lastFlushTimestampStatus)
+            assertEquals("last_flush_timestamp_rollback", reportedErrorKey)
+        } finally {
+            DevenPersistenceManager.onPersistenceError = previousCallback
+            DevenPersistenceManager.flushRollbackCommitOverrideForTest = null
+        }
+    }
+
+    @Test
+    fun saveLastSuccessfulFlushAtMs_returnsFalseAndReportsErrorWhenCommitFails() {
+        var reportedErrorKey: String? = null
+        val previousCallback = DevenPersistenceManager.onPersistenceError
+        DevenPersistenceManager.onPersistenceError = { key -> reportedErrorKey = key }
+        try {
+            DevenPersistenceManager.flushTimestampCommitOverrideForTest = { false }
+            val ok = DevenPersistenceManager.saveLastSuccessfulFlushAtMs(1_850_000_000_000L)
+            assertFalse("saveLastSuccessfulFlushAtMs must return false on failed commit", ok)
+            assertEquals("last_flush_timestamp", reportedErrorKey)
+
+            DevenPersistenceManager.flushTimestampCommitOverrideForTest = null
+            assertTrue(DevenPersistenceManager.saveLastSuccessfulFlushAtMs(1_850_000_000_000L))
+        } finally {
+            DevenPersistenceManager.onPersistenceError = previousCallback
+            DevenPersistenceManager.flushTimestampCommitOverrideForTest = null
+        }
+    }
+
+    @Test
+    fun parseAndValidateSignatureJson_strictlyRejectsMalformedArraysOversizedListsAndInvalidStrategies() {
+        // Non-array where array is expected
+        val badArrayType =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in","fallbackViewIds":"not_an_array"}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badArrayType).isFailure)
+
+        // Non-string element inside array
+        val badArrayElement =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in","fallbackViewIds":["id/a",42]}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badArrayElement).isFailure)
+
+        // Oversized array (> 16 items) must fail instead of truncating silently
+        val seventeenItems = (1..17).joinToString(",") { "\"id/f$it\"" }
+        val oversizedArray =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in","fallbackViewIds":[$seventeenItems]}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(oversizedArray).isFailure)
+
+        // Invalid injectionStrategy must fail instead of defaulting
+        val badInjection =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in","injectionStrategy":"MAGIC_TELEPATHY"}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badInjection).isFailure)
+
+        // Invalid anchorStrategy must fail instead of defaulting
+        val badAnchor =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in"},"sendButtonMapping":{"anchorStrategy":"UNKNOWN_ANCHOR"}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badAnchor).isFailure)
+
+        // Non-object mapping field must fail
+        val badMappingObj =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":"bad"}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badMappingObj).isFailure)
+
+        // Out-of-range delay must fail
+        val badDelay =
+            """{"appId":"app_kimi","packageName":"com.moonshot.kimichat","inputMapping":{"primaryViewId":"id/in"},"sendButtonMapping":{"preSendDelayMs":99999}}"""
+        assertTrue(TeachModeRegistry.parseAndValidateSignatureJson(badDelay).isFailure)
+    }
 }

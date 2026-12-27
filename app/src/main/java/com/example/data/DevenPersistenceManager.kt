@@ -287,6 +287,12 @@ object DevenPersistenceManager {
     @Volatile
     internal var afterFlushTimestampCommitForTest: (() -> Unit)? = null
 
+    @Volatile
+    internal var flushTimestampCommitOverrideForTest: (() -> Boolean)? = null
+
+    @Volatile
+    internal var flushRollbackCommitOverrideForTest: (() -> Boolean)? = null
+
     private fun lockFor(key: String): Any = writeLocks.computeIfAbsent(key) { Any() }
     private fun generationFor(key: String): AtomicLong = pendingWriteGenerations.computeIfAbsent(key) { AtomicLong(0L) }
 
@@ -460,6 +466,7 @@ object DevenPersistenceManager {
         var remaining = 0
         var didPersistTimestamp = false
         var shouldNotify = false
+        var pendingErrorKey: String? = null
         // Lock ordering invariant: flushTimestampPersistLock (outer) -> queueLock (inner).
         synchronized(flushTimestampPersistLock) {
             beforeFlushTimestampDecisionForTest?.invoke()
@@ -518,19 +525,25 @@ object DevenPersistenceManager {
                                     didPersistTimestamp = true
                                     shouldNotify = true
                                 } else {
-                                    lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ROLLED_BACK_CONCURRENT_WRITE
                                     lastFlushAttemptAtMs = targetTimestamp
                                     shouldNotify = true
-                                    runCatching {
+                                    val rollbackCommitted = runCatching {
                                         val rollbackEditor = prefs.edit()
                                         if (previousPersistedMs <= 0L) {
                                             rollbackEditor.remove(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS)
                                         } else {
                                             rollbackEditor.putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, previousPersistedMs)
                                         }
-                                        rollbackEditor.commit()
+                                        flushRollbackCommitOverrideForTest?.invoke() ?: rollbackEditor.commit()
                                     }.onFailure { err ->
                                         Log.w(TAG, "Failed to roll back flush timestamp after concurrent write", err)
+                                    }.getOrDefault(false)
+                                    if (rollbackCommitted) {
+                                        lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ROLLED_BACK_CONCURRENT_WRITE
+                                    } else {
+                                        Log.w(TAG, "Rollback commit returned false for flush timestamp after concurrent write")
+                                        lastFlushTimestampStatus = com.example.models.FlushTimestampStatus.ROLLBACK_FAILED
+                                        pendingErrorKey = "last_flush_timestamp_rollback"
                                     }
                                 }
                             } else {
@@ -558,6 +571,7 @@ object DevenPersistenceManager {
                 }
             }
         }
+        pendingErrorKey?.let { key -> onPersistenceError?.invoke(key) }
         if (shouldNotify) {
             notifyHealthChanged()
         }
@@ -1538,20 +1552,36 @@ object DevenPersistenceManager {
         }.getOrDefault(false)
     }
 
-    fun saveLastSuccessfulFlushAtMs(timestampMs: Long) {
-        val ctx = appContext() ?: return
+    fun saveLastSuccessfulFlushAtMs(timestampMs: Long): Boolean {
+        val ctx = appContext() ?: return false
         val safeTs = timestampMs.coerceAtLeast(0L)
-        synchronized(flushTimestampPersistLock) {
+        var failed = false
+        val result = synchronized(flushTimestampPersistLock) {
             runCatching {
                 val prefs = ctx.getSharedPreferences(PREFS_APP_SETTINGS, Context.MODE_PRIVATE)
                 val existing = prefs.getLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, 0L)
-                if (safeTs >= existing) {
-                    prefs.edit()
-                        .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, safeTs)
-                        .commit()
+                if (safeTs < existing) {
+                    true
+                } else {
+                    val committed = flushTimestampCommitOverrideForTest?.invoke()
+                        ?: prefs.edit()
+                            .putLong(KEY_PREF_LAST_SUCCESSFUL_FLUSH_MS, safeTs)
+                            .commit()
+                    if (!committed) {
+                        Log.w(TAG, "SharedPreferences commit returned false saving last successful flush timestamp")
+                        failed = true
+                    }
+                    committed
                 }
-            }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to save last successful flush timestamp", err)
+                failed = true
+            }.getOrDefault(false)
         }
+        if (failed) {
+            onPersistenceError?.invoke("last_flush_timestamp")
+        }
+        return result
     }
 
     fun loadLastSuccessfulFlushAtMs(): Long {
@@ -2422,6 +2452,8 @@ object DevenPersistenceManager {
         beforeFlushTimestampDecisionForTest = null
         beforeFlushTimestampPersistForTest = null
         afterFlushTimestampCommitForTest = null
+        flushTimestampCommitOverrideForTest = null
+        flushRollbackCommitOverrideForTest = null
         synchronized(queueLock) {
             queueMutationSequence = 0L
             lastWriteErrorByKey.clear()

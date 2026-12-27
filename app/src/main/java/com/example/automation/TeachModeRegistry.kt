@@ -655,9 +655,18 @@ object TeachModeRegistry {
                 .take(80)
                 .ifBlank { appId }
 
-            val inputObj = root.optJSONObject("inputMapping")
-            val sendObj = root.optJSONObject("sendButtonMapping")
-            val respObj = root.optJSONObject("responseExtractionMapping")
+            fun readOptionalObject(key: String): JSONObject? {
+                if (!root.has(key)) return null
+                val raw = root.opt(key)
+                if (raw !is JSONObject) {
+                    throw IllegalArgumentException("Field '$key' must be a JSON object.")
+                }
+                return raw
+            }
+
+            val inputObj = readOptionalObject("inputMapping")
+            val sendObj = readOptionalObject("sendButtonMapping")
+            val respObj = readOptionalObject("responseExtractionMapping")
 
             val primaryInput = (inputObj?.optString("primaryViewId") ?: root.optString("primaryInput"))
                 .trim()
@@ -666,12 +675,32 @@ object TeachModeRegistry {
                 return Result.failure(IllegalArgumentException("Missing required field: inputMapping.primaryViewId"))
             }
 
-            fun readStringList(obj: JSONObject?, key: String, fallbackKey: String): List<String> {
-                val arr = obj?.optJSONArray(key) ?: root.optJSONArray(fallbackKey) ?: return emptyList()
+            fun readStringListStrict(obj: JSONObject?, key: String, fallbackKey: String, fieldLabel: String): List<String> {
+                val raw = when {
+                    obj != null && obj.has(key) -> obj.opt(key)
+                    root.has(fallbackKey) -> root.opt(fallbackKey)
+                    else -> return emptyList()
+                }
+                if (raw !is JSONArray) {
+                    throw IllegalArgumentException("Field '$fieldLabel' must be a JSON array of strings.")
+                }
+                if (raw.length() > 16) {
+                    throw IllegalArgumentException("Field '$fieldLabel' exceeds maximum of 16 entries (got ${raw.length()}).")
+                }
                 val out = mutableListOf<String>()
-                for (i in 0 until arr.length().coerceAtMost(16)) {
-                    val v = arr.optString(i, "").trim().take(180)
-                    if (v.isNotEmpty()) out.add(v)
+                for (i in 0 until raw.length()) {
+                    val elem = raw.opt(i)
+                    if (elem !is String) {
+                        throw IllegalArgumentException("Field '$fieldLabel[$i]' must be a string.")
+                    }
+                    val cleaned = elem.trim()
+                    if (cleaned.isEmpty()) {
+                        throw IllegalArgumentException("Field '$fieldLabel[$i]' must not be blank.")
+                    }
+                    if (cleaned.length > 180) {
+                        throw IllegalArgumentException("Field '$fieldLabel[$i]' exceeds 180 characters.")
+                    }
+                    out.add(cleaned)
                 }
                 return out
             }
@@ -692,17 +721,65 @@ object TeachModeRegistry {
                 completionReadyIndicators = emptyList()
             )
 
-            val injectionStrategyName = inputObj?.optString("injectionStrategy")
-                ?: root.optString("injectionStrategy", base.injectionStrategy.name)
-            val injectionStrategy = PromptInjectionStrategy.entries.firstOrNull {
-                it.name.equals(injectionStrategyName, ignoreCase = true)
-            } ?: base.injectionStrategy
+            val rawInjectionStrategy: Any? = when {
+                inputObj != null && inputObj.has("injectionStrategy") -> inputObj.opt("injectionStrategy")
+                root.has("injectionStrategy") -> root.opt("injectionStrategy")
+                else -> null
+            }
+            val injectionStrategy = if (rawInjectionStrategy == null) {
+                base.injectionStrategy
+            } else {
+                if (rawInjectionStrategy !is String || rawInjectionStrategy.isBlank()) {
+                    return Result.failure(IllegalArgumentException("Field 'injectionStrategy' must be a non-empty string."))
+                }
+                PromptInjectionStrategy.entries.firstOrNull {
+                    it.name.equals(rawInjectionStrategy.trim(), ignoreCase = true)
+                } ?: return Result.failure(
+                    IllegalArgumentException("Invalid injectionStrategy: '$rawInjectionStrategy'.")
+                )
+            }
 
-            val anchorStrategyName = sendObj?.optString("anchorStrategy")
-                ?: root.optString("sendAnchorStrategy", base.sendAnchorStrategy.name)
-            val sendAnchorStrategy = SendButtonAnchorStrategy.entries.firstOrNull {
-                it.name.equals(anchorStrategyName, ignoreCase = true)
-            } ?: base.sendAnchorStrategy
+            val rawAnchorStrategy: Any? = when {
+                sendObj != null && sendObj.has("anchorStrategy") -> sendObj.opt("anchorStrategy")
+                root.has("sendAnchorStrategy") -> root.opt("sendAnchorStrategy")
+                else -> null
+            }
+            val sendAnchorStrategy = if (rawAnchorStrategy == null) {
+                base.sendAnchorStrategy
+            } else {
+                if (rawAnchorStrategy !is String || rawAnchorStrategy.isBlank()) {
+                    return Result.failure(IllegalArgumentException("Field 'sendAnchorStrategy' must be a non-empty string."))
+                }
+                SendButtonAnchorStrategy.entries.firstOrNull {
+                    it.name.equals(rawAnchorStrategy.trim(), ignoreCase = true)
+                } ?: return Result.failure(
+                    IllegalArgumentException("Invalid sendAnchorStrategy: '$rawAnchorStrategy'.")
+                )
+            }
+
+            fun readLongInRange(
+                obj: JSONObject?,
+                key: String,
+                fallbackKey: String,
+                defaultVal: Long,
+                minVal: Long,
+                maxVal: Long,
+                fieldLabel: String
+            ): Long {
+                val raw = when {
+                    obj != null && obj.has(key) -> obj.opt(key)
+                    root.has(fallbackKey) -> root.opt(fallbackKey)
+                    else -> return defaultVal
+                }
+                if (raw !is Number) {
+                    throw IllegalArgumentException("Field '$fieldLabel' must be a number.")
+                }
+                val value = raw.toLong()
+                if (value < minVal || value > maxVal) {
+                    throw IllegalArgumentException("Field '$fieldLabel' must be between $minVal and $maxVal (got $value).")
+                }
+                return value
+            }
 
             val primarySend = (sendObj?.optString("primaryViewId") ?: root.optString("primarySend"))
                 .trim()
@@ -711,30 +788,40 @@ object TeachModeRegistry {
                 .trim()
                 .take(256)
 
-            val preSendDelayMs = (sendObj?.optLong("preSendDelayMs", base.preSendDelayMs)
-                ?: root.optLong("preSendDelayMs", base.preSendDelayMs))
-                .coerceIn(0L, 5_000L)
-            val stabilityWindowMs = (respObj?.optLong("stabilityWindowMs", base.stabilityWindowMs)
-                ?: root.optLong("stabilityWindowMs", base.stabilityWindowMs))
-                .coerceIn(200L, 10_000L)
+            val preSendDelayMs = readLongInRange(
+                sendObj, "preSendDelayMs", "preSendDelayMs",
+                base.preSendDelayMs, 0L, 5_000L, "sendButtonMapping.preSendDelayMs"
+            )
+            val stabilityWindowMs = readLongInRange(
+                respObj, "stabilityWindowMs", "stabilityWindowMs",
+                base.stabilityWindowMs, 200L, 10_000L, "responseExtractionMapping.stabilityWindowMs"
+            )
+
+            val fallbackInputs = readStringListStrict(inputObj, "fallbackViewIds", "fallbackInputs", "inputMapping.fallbackViewIds")
+            val inputHints = readStringListStrict(inputObj, "hintKeywords", "inputHints", "inputMapping.hintKeywords")
+            val fallbackSends = readStringListStrict(sendObj, "fallbackViewIds", "fallbackSends", "sendButtonMapping.fallbackViewIds")
+            val sendDescs = readStringListStrict(sendObj, "contentDescriptions", "sendDescs", "sendButtonMapping.contentDescriptions")
+            val fallbackResponses = readStringListStrict(respObj, "fallbackViewIds", "fallbackResponses", "responseExtractionMapping.fallbackViewIds")
+            val busyIndicators = readStringListStrict(respObj, "busyIndicators", "busyIndicators", "responseExtractionMapping.busyIndicators")
+            val completionIndicators = readStringListStrict(respObj, "completionIndicators", "completionIndicators", "responseExtractionMapping.completionIndicators")
 
             val imported = TeachModeAppSignature(
                 appId = appId,
                 appName = appName,
                 packageName = packageName,
                 primaryInputSelector = primaryInput,
-                fallbackInputSelectors = readStringList(inputObj, "fallbackViewIds", "fallbackInputs"),
-                inputHintKeywords = readStringList(inputObj, "hintKeywords", "inputHints"),
+                fallbackInputSelectors = fallbackInputs,
+                inputHintKeywords = inputHints,
                 injectionStrategy = injectionStrategy,
                 primarySendSelector = primarySend,
-                fallbackSendSelectors = readStringList(sendObj, "fallbackViewIds", "fallbackSends"),
-                sendContentDescriptions = readStringList(sendObj, "contentDescriptions", "sendDescs"),
+                fallbackSendSelectors = fallbackSends,
+                sendContentDescriptions = sendDescs,
                 sendAnchorStrategy = sendAnchorStrategy,
                 preSendDelayMs = preSendDelayMs,
                 primaryResponseSelector = primaryResponse,
-                fallbackResponseSelectors = readStringList(respObj, "fallbackViewIds", "fallbackResponses"),
-                generatingBusyIndicators = readStringList(respObj, "busyIndicators", "busyIndicators"),
-                completionReadyIndicators = readStringList(respObj, "completionIndicators", "completionIndicators"),
+                fallbackResponseSelectors = fallbackResponses,
+                generatingBusyIndicators = busyIndicators,
+                completionReadyIndicators = completionIndicators,
                 stabilityWindowMs = stabilityWindowMs,
                 confidencePercent = 45,
                 isUserCalibrated = false,

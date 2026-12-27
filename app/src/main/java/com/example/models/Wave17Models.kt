@@ -145,11 +145,13 @@ enum class FlushTimestampStatus(val diagnosticToken: String) {
     CONFIRMED("confirmed"),
     ABORTED_CONCURRENT_WRITE("aborted_pre_commit"),
     ROLLED_BACK_CONCURRENT_WRITE("rolled_back_concurrent_write"),
+    ROLLBACK_FAILED("rollback_failed"),
     COMMIT_FAILED("commit_failed");
 
     val isAbortedOrFailed: Boolean
         get() = this == ABORTED_CONCURRENT_WRITE ||
             this == ROLLED_BACK_CONCURRENT_WRITE ||
+            this == ROLLBACK_FAILED ||
             this == COMMIT_FAILED
 }
 
